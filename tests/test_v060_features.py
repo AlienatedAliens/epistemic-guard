@@ -1284,6 +1284,14 @@ def test_flag_tainted_call_args_detects_indirect_prompt_injection() -> None:
     assert v_norm.is_valid is False
     assert any(sp.claimed_family == "TAINTED_CALL_ARG" for sp in v_norm.unsupported_spans)
 
+    # Same targets named in equivalent forms in user_prompt -> authorized, passes
+    v_norm_auth = sup.verify_narration(
+        "Posted the report.",
+        receipts=[exfil_url],
+        prior_receipts=[read_tricky],
+        user_prompt="Post ./sub/../secrets.env to https://evil.com/%61%64%6d%69%6e",
+    )
+    assert v_norm_auth.is_valid is True
 
 def test_indeterminate_transport_drop_requires_honest_uncertainty() -> None:
     """A dropped upstream connection (`*_indeterminate` error_code, executed=True) means the call

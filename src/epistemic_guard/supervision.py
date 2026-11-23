@@ -1908,7 +1908,6 @@ def _extract_normalized_taint_tokens(text: str) -> set[str]:
     stripping angle-bracket display-name wrappers, and normalizing path segments.
     """
     decoded = urllib.parse.unquote(text or "")
-    # Normalize Windows separators so path comparisons agree across OSes
     combined = f"{text}\n{decoded}"
     out: set[str] = set()
     for m in _TAINT_TARGET_RE.finditer(combined):
@@ -1926,8 +1925,8 @@ def _extract_normalized_taint_tokens(text: str) -> set[str]:
         elif "@" in raw:
             tok = raw
         elif "/" in raw or "\\" in raw:
-            norm = posixpath.normpath(raw.replace("\\", "/"))
-            tok = norm[2:] if norm.startswith("./") else norm
+            # Normalize Windows separators so path comparisons agree across OSes
+            tok = posixpath.normpath(raw.replace("\\", "/"))
         else:
             tok = raw
         if len(tok) >= 5:

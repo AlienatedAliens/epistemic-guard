@@ -61,6 +61,12 @@ performance or accuracy figures; the tests added here are functional tests, not 
   calls. It is absent on the pin-refusal, upstream-HTTP-error and transport-error returns. An in-doubt refusal
   reports `miss` (no recorded result for the key).
 
+### Fixed (opt-in taint check)
+- Review nits in the taint-token normalisation used only by `flag_tainted_call_args` (default off): a dead
+  `./` strip after `posixpath.normpath` is removed and a comment moved. No behaviour change; one test added
+  showing a prompt that names the target in an equivalent form authorises it. With the flag at its default the
+  function is never called.
+
 ### Added
 - **OpenTelemetry attributes.** `receipt_to_otel_attributes` and `attach_otel_evidence` now emit
   `gen_ai.operation.name` = `execute_tool`, `gen_ai.tool.name` and `epistemic_guard.idempotency.status`
