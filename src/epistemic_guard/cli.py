@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import platform
 import shutil
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -330,9 +331,24 @@ def wrap_mcp_config_dict(
     pin_tools: bool = False,
     filter_web_results: bool = False,
     probe_fs: str | None = None,
+    probe_settle_s: float = 0.0,
+    probe_eventual_roots: Sequence[str] = (),
     unwrap: bool = False,
 ) -> tuple[dict[str, Any], int]:
-    """Wrap or unwrap `mcpServers` entries in Cursor / Claude Desktop / Claude Code JSON configs."""
+    """Wrap or unwrap `mcpServers` entries in Cursor / Claude Desktop / Claude Code JSON configs.
+
+    `probe_settle_s` and `probe_eventual_roots` are forwarded as `--probe-settle-s` and
+    `--probe-eventual-root`. Validation matches `mcp-proxy`: an eventually-consistent root needs
+    `probe_fs` and a non-empty directory. A negative or non-finite settle time raises `ValueError`
+    (a settle time above the cap is forwarded and capped by the proxy).
+    """
+    if not unwrap:
+        if probe_eventual_roots and not probe_fs:
+            raise ValueError("--probe-eventual-root requires --probe-fs")
+        if any(not r.strip() for r in probe_eventual_roots):
+            raise ValueError("--probe-eventual-root needs a directory")
+        if not math.isfinite(probe_settle_s) or probe_settle_s < 0:
+            raise ValueError("--probe-settle-s must be a finite number >= 0")
     out = dict(config_doc)
     servers_raw = out.get("mcpServers")
     if not isinstance(servers_raw, Mapping):
@@ -373,6 +389,10 @@ def wrap_mcp_config_dict(
             proxy_args.append("--filter-web-results")
         if probe_fs:
             proxy_args.extend(["--probe-fs", probe_fs])
+        if probe_settle_s > 0:
+            proxy_args.extend(["--probe-settle-s", f"{probe_settle_s:g}"])
+        for eroot in probe_eventual_roots:
+            proxy_args.extend(["--probe-eventual-root", eroot])
         proxy_args.extend(["--", cmd, *arg_list])
         ent["command"] = "epistemic-guard"
         ent["args"] = proxy_args
@@ -424,14 +444,20 @@ def _cmd_wrap_config(args: argparse.Namespace) -> int:
         return 2
 
     log_dir = Path(args.log_dir) if args.log_dir else (Path.home() / ".epistemic_guard" / "logs")
-    updated, count = wrap_mcp_config_dict(
-        loaded,
-        log_dir=log_dir,
-        pin_tools=args.pin_tools,
-        filter_web_results=args.filter_web_results,
-        probe_fs=args.probe_fs,
-        unwrap=args.unwrap,
-    )
+    try:
+        updated, count = wrap_mcp_config_dict(
+            loaded,
+            log_dir=log_dir,
+            pin_tools=args.pin_tools,
+            filter_web_results=args.filter_web_results,
+            probe_fs=args.probe_fs,
+            probe_settle_s=args.probe_settle_s,
+            probe_eventual_roots=args.probe_eventual_root,
+            unwrap=args.unwrap,
+        )
+    except ValueError as exc:
+        print(f"epistemic-guard wrap-config: {exc}", file=sys.stderr)
+        return 2
     rendered = json.dumps(updated, indent=2) + "\n"
     if args.dry_run:
         print(rendered, end="")
@@ -1043,6 +1069,18 @@ def main(argv: list[str] | None = None) -> int:
         "--probe-fs",
         default=None,
         help="Enable --probe-fs <dir> out-of-process disk verification on wrapped servers",
+    )
+    wc.add_argument(
+        "--probe-settle-s",
+        type=float,
+        default=0.0,
+        help="Forward --probe-settle-s <seconds> to wrapped servers (the proxy caps it)",
+    )
+    wc.add_argument(
+        "--probe-eventual-root",
+        action="append",
+        default=[],
+        help="Forward --probe-eventual-root <dir> (repeatable; requires --probe-fs)",
     )
     wc.add_argument("--unwrap", action="store_true", help="Restore unwrapped server commands")
     wc.add_argument("--dry-run", action="store_true", help="Print updated JSON without writing")

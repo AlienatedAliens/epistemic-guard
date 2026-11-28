@@ -68,6 +68,10 @@ performance or accuracy figures; the tests added here are functional tests, not 
   function is never called.
 
 ### Added
+- **`wrap-config` forwards the probe settle flags.** `--probe-settle-s N` and `--probe-eventual-root DIR`
+  (repeatable) are written into the wrapped `mcp-proxy` arguments next to `--probe-fs`. Validation matches
+  `mcp-proxy`: an eventual root needs `--probe-fs` and a non-empty directory. A negative or non-finite settle
+  time is refused; a value above the 5 s cap is forwarded and capped by the proxy.
 - **Replay marker in the response body (HTTP proxy).** A replayed `tools/call` result now carries
   `result._meta.epistemic_guard = {"replayed": true, "receipt_id": <original call id>}`, so a client or model
   can tell a replay from a fresh write without reading headers. Existing result fields are unchanged and a
@@ -115,8 +119,7 @@ performance or accuracy figures; the tests added here are functional tests, not 
 - `effect_observation` gains `rechecks`, `settled`, `settle_s` and `lagging_root`, and its `verified` can now be
   null for filesystem probes (it already could for git and SQLite). When a recheck flips a miss to a hit, the
   first-pass reason is not kept, only `rechecks` and `settled`.
-- `--probe-eventual-root` requires `--probe-fs`. `wrap-config` does not forward the two new flags yet, and the
-  HTTP proxy has no probes.
+- `--probe-eventual-root` requires `--probe-fs`. The HTTP proxy has no probes.
 - The guard only reads. It never retries or re-sends a tool call, and a write that may already have landed is
   not replayed. Remote services still have no probe: their claims stay `unverifiable`.
 - Git and SQLite probes are unchanged. Not benchmarked on a held-out set; no accuracy or latency claim.
