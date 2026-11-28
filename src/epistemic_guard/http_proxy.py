@@ -23,6 +23,9 @@ Double-write protection for keyed `tools/call` requests (0.6.9, unreleased):
 * Resolution. `GET /receipts/<key>` reports an open intent as HTTP 409 `status: in_doubt`. An
   operator closes it with `resolve_operation` / `epistemic-guard resolve-intent`. Open intents are
   carried into a new log when it is opened with `prev_log_path`.
+* Replay marker. A replayed JSON-RPC `result` carries `_meta.epistemic_guard` =
+  `{"replayed": true, "receipt_id": <original call id>}` in addition to the replay headers; a fresh
+  result does not. A replayed JSON-RPC `error` has no `result`, so only the headers mark it.
 * Intent entries use tool `operation_intent` so they do not read as a call to the real tool.
 """
 
@@ -789,6 +792,18 @@ class McpStreamableHttpProxy:
                                 "isError": not prior.receipt.ok,
                             },
                         }
+                    res_obj = replayed_rpc.get("result")
+                    if isinstance(res_obj, Mapping):
+                        # Body-level replay marker; existing result fields are left as they are.
+                        new_res = dict(res_obj)
+                        meta = new_res.get("_meta")
+                        new_meta = dict(meta) if isinstance(meta, Mapping) else {}
+                        new_meta["epistemic_guard"] = {
+                            "replayed": True,
+                            "receipt_id": prior.receipt.call_id,
+                        }
+                        new_res["_meta"] = new_meta
+                        replayed_rpc["result"] = new_res
                     aer1_doc = (
                         prior.aer1 if prior.aer1 is not None else prior.receipt.to_aer1()
                     )

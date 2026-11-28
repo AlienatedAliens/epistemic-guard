@@ -68,6 +68,11 @@ performance or accuracy figures; the tests added here are functional tests, not 
   function is never called.
 
 ### Added
+- **Replay marker in the response body (HTTP proxy).** A replayed `tools/call` result now carries
+  `result._meta.epistemic_guard = {"replayed": true, "receipt_id": <original call id>}`, so a client or model
+  can tell a replay from a fresh write without reading headers. Existing result fields are unchanged and a
+  fresh result does not carry it. A replayed JSON-RPC `error` has no `result`; it is marked by the headers
+  only.
 - **OpenTelemetry attributes.** `receipt_to_otel_attributes` and `attach_otel_evidence` now emit
   `gen_ai.operation.name` = `execute_tool`, `gen_ai.tool.name` and `epistemic_guard.idempotency.status`
   (`hit`, `miss`, `conflict`, `none`; pass `idempotency_status=`), alongside every existing attribute.

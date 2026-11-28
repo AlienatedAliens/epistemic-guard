@@ -544,3 +544,24 @@ def test_cli_resolve_intent(
         assert cli_main([*base, "--outcome", "executed"]) == 2
     finally:
         up.close()
+
+
+def test_replay_body_marker_present_only_on_replay(tmp_path: Path) -> None:
+    up = _Upstream()
+    try:
+        proxy = McpStreamableHttpProxy(up.url, _writer(tmp_path / "r.jsonl"))
+        c1, h1, fresh = _call(proxy, "K-marker")
+        c2, h2, replay = _call(proxy, "K-marker", rid=2)
+        assert c1 == c2 == 200
+        assert "_meta" not in fresh["result"]  # type: ignore[operator]
+        meta = replay["result"]["_meta"]["epistemic_guard"]  # type: ignore[index]
+        assert meta == {"replayed": True, "receipt_id": h1["X-Epistemic-Guard-Receipt-Id"]}
+        assert h2["X-Epistemic-Guard-Replayed"] == "true"
+        # No existing result field was changed or removed.
+        assert {k: v for k, v in replay["result"].items() if k != "_meta"} == fresh["result"]  # type: ignore[attr-defined]
+        assert replay["id"] == 2
+        # An unkeyed call carries no marker.
+        _, _, plain = _call(proxy, None, rid=3)
+        assert "_meta" not in plain["result"]  # type: ignore[operator]
+    finally:
+        up.close()
