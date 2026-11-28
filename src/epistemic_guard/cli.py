@@ -318,6 +318,7 @@ def _cmd_mcp_http_proxy(args: argparse.Namespace) -> int:
             prev_pubkey_file=args.prev_pubkey_file,
             timeout_s=float(args.timeout),
             pin_file=args.pin_file,
+            replay_marker=args.replay_marker,
         )
     except (EpistemicGuardError, OSError, ValueError) as exc:
         print(f"epistemic-guard mcp-http-proxy error: {exc}", file=sys.stderr)
@@ -1047,6 +1048,14 @@ def main(argv: list[str] | None = None) -> int:
     mhp.add_argument("--prev-log", default=None, help="Predecessor JSONL log path for rotation")
     mhp.add_argument("--prev-pubkey-file", default=None, help="Public key file pinning --prev-log")
     mhp.add_argument("--timeout", type=float, default=30.0, help="Upstream HTTP timeout in seconds")
+    mhp.add_argument(
+        "--replay-marker",
+        action="store_true",
+        help=(
+            "Add result._meta.epistemic_guard {replayed, receipt_id} to replayed results "
+            "(default off: replay bodies are byte-identical to 0.6.8)"
+        ),
+    )
 
     wc = sub.add_parser(
         "wrap-config",

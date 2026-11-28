@@ -437,10 +437,7 @@ def test_http_mcp_proxy_sse_and_lost_response_contract_a1_to_a5(tmp_path: Path) 
         assert h2["X-Epistemic-Guard-Replayed"] == "true"
         assert h2["X-Epistemic-Guard-Output-Sha256"] == committed_sha
         assert json.loads(b2.decode("utf-8"))["id"] == 102
-        replayed_result = json.loads(b2.decode("utf-8"))["result"]
-        # 0.6.9: the replay adds `_meta.epistemic_guard`; every other field is unchanged.
-        assert replayed_result.pop("_meta")["epistemic_guard"]["replayed"] is True
-        assert replayed_result == json.loads(b1.decode("utf-8"))["result"]
+        assert json.loads(b2.decode("utf-8"))["result"] == json.loads(b1.decode("utf-8"))["result"]
 
         # A2: Mismatched parameter retry (amount=9000) under K="op-transfer-001" -> 409 Conflict!
         c_bad, _h_bad, b_bad = _post(
