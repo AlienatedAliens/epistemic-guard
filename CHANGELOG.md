@@ -4,9 +4,11 @@ This file starts at 0.6.7. Earlier releases are described by their git tags and 
 
 ## 0.6.9 (unreleased)
 
-HTTP proxy, filesystem-probe and observability changes. `supervision.py`, the claim classifier and the taint
-matcher are not modified, but the receipts they read can differ in the cases listed under Changed. No new
-performance or accuracy figures; the tests added here are functional tests, not measurements.
+HTTP proxy, filesystem-probe and observability changes. The only change in `supervision.py` is a 5-line
+clean-up of the token normalisation used by the opt-in `flag_tainted_call_args` check (default off; see
+"Fixed (opt-in taint check)"). The claim classifier and the default verdict logic are not modified, but the
+receipts they read can differ in the cases listed under Changed. No new performance or accuracy figures; the
+tests added here are functional tests, not measurements.
 
 ### Changed (on by default; read this before upgrading)
 - **HTTP proxy, keyed `tools/call`: a retry is refused as in doubt when the first attempt has no recorded
@@ -38,27 +40,33 @@ performance or accuracy figures; the tests added here are functional tests, not 
 - **In-flight race.** Two requests with the same operation key arriving while the first was still upstream
   were both forwarded. A per-key lock now makes the second wait, then replay the recorded result, or get the
   in-doubt refusal if the first ended without one. Different keys stay concurrent. A waiter gives up after
-  `inflight_timeout_s` (default 120 s, constructor argument; no CLI flag yet) with HTTP 503, JSON-RPC code
+  `inflight_timeout_s` (default 120 s, constructor argument, must be finite and above 0; no CLI flag yet) with HTTP 503, JSON-RPC code
   -32004, `error_code` `operation_in_flight`, `Retry-After: 5`, and forwards nothing.
 - **Crash window.** The receipt used to be written only after the upstream answered, so a proxy that died
   after the server committed left nothing for a retry to find. The intent record closes that gap as described
   above. It is a signed log entry written before the forward. If the intent cannot be written, or its `fsync`
   fails, the call is not forwarded: HTTP 503, code -32005, `operation_intent_not_durable`. (Other receipt
-  writes still ignore `fsync` errors, as before. An `OSError` from the write itself, such as a full disk,
-  can leave this writer's in-memory state ahead of the file: restart the proxy.)
+  writes still ignore `fsync` errors, as before.) A failed log write now rolls the writer back: the
+  in-memory chain, the sequence numbers and any partial line are undone, so the log stays valid for
+  `verify-log` and the same process can keep appending. If only the `fsync` fails, the entry is in the log,
+  so the proxy closes the intent again.
 - **Operator resolution.** `GET /receipts/<key>` for a key with an open intent now returns HTTP 409 with
   `"status": "in_doubt"` instead of 404 `not_found`, so a client does not retry under a new key. To close
   a key, establish what happened upstream and run
   `epistemic-guard resolve-intent --log LOG --key KEY --outcome executed|not-executed --key-file KEYFILE
   [--note TEXT]` (library: `ReceiptLogWriter.resolve_intent`, `McpStreamableHttpProxy.resolve_operation`).
   `not-executed` appends `operation_intent_cleared` and the next retry is forwarded. `executed` commits a
-  receipt (`operation_resolved_executed`, `ok=False`, result not captured) and later retries replay it.
-  Stop the proxy, or accept that two processes write the same log, before running it.
+  success receipt (`ok=True`, the original tool and arguments, output saying the result was not captured)
+  and later retries replay it as a non-error result. Run it against the head (active) log, not a rotated
+  one, and stop the proxy first or accept that two processes write the same log. Inside a running proxy
+  `resolve_operation` refuses a key that is in flight; `GET /receipts/<key>` reports it as `in_flight`
+  (HTTP 409) rather than `in_doubt`. The intent entry now also records the call's arguments (as `arg:<name>`).
 - **Log rotation.** Open intents are re-written into a new log opened with `--prev-log`, so they survive
   any number of rotations.
 - New response header `X-Epistemic-Guard-Idempotency` (`hit`, `miss`, `conflict`) on the tools/call responses
   that go through the replay, conflict, in-doubt and forward-and-record paths, and `none` on forwarded unkeyed
-  calls. It is absent on the pin-refusal, upstream-HTTP-error and transport-error returns. An in-doubt refusal
+  calls. It is absent on the pin-refusal, upstream-HTTP-error and transport-error returns and on the two new 503
+  returns (`operation_intent_not_durable`, `operation_in_flight`). An in-doubt refusal
   reports `miss` (no recorded result for the key).
 
 ### Fixed (opt-in taint check)
@@ -95,6 +103,10 @@ performance or accuracy figures; the tests added here are functional tests, not 
   "append the intent" are separate log-lock holds, so two proxy processes sharing one log can still both
   forward the same key. A duplicate that reaches a second process while the first is merely in flight is told
   `operation_in_doubt`, which is untrue for a moment.
+- A key closed by the empty-2xx path is recorded as an indeterminate failure receipt; `resolve-intent` only
+  resolves open intents, so there is no operator command for it yet.
+- The replay marker is merged into any `_meta` the upstream result already had; an upstream
+  `_meta.epistemic_guard` would be overwritten on replay.
 - JSON-RPC batch bodies are neither guarded nor deduplicated, as before.
 - Do not point a 0.6.8 (or older) proxy at a 0.6.9 log. It would read the `operation_intent` entry as the
   committed result for the key and replay it.
