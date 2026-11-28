@@ -772,3 +772,55 @@ def test_recover_does_not_report_not_found_for_key_that_commits_mid_check(
         assert code == 200 and doc["status"] == "committed"
     finally:
         up.close()
+
+
+def test_failed_write_with_failing_truncate_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    up = _Upstream()
+    log = tmp_path / "r.jsonl"
+    try:
+        w = _writer(log)
+        proxy = McpStreamableHttpProxy(up.url, w)
+        assert _call(proxy, "K-pre")[0] == 200
+        real_open = Path.open
+
+        class _Half:
+            """A handle whose write leaves half a line behind, then fails."""
+
+            def __init__(self, inner: object) -> None:
+                self.inner = inner
+
+            def __enter__(self) -> _Half:
+                return self
+
+            def __exit__(self, *a: object) -> None:
+                self.inner.close()  # type: ignore[attr-defined]
+
+            def write(self, data: str) -> None:
+                self.inner.write(data[: len(data) // 2])  # type: ignore[attr-defined]
+                self.inner.flush()  # type: ignore[attr-defined]
+                raise OSError("disk full mid-write")
+
+        def half_open(self: Path, mode: str = "r", *a: object, **k: object) -> object:
+            f = real_open(self, mode, *a, **k)  # type: ignore[arg-type]
+            return _Half(f) if self == log and "a" in mode else f
+
+        def bad_truncate(*_a: object, **_k: object) -> None:
+            raise OSError("truncate failed")
+
+        with monkeypatch.context() as m:
+            m.setattr(Path, "open", half_open)
+            m.setattr("epistemic_guard.mcp_proxy.os.truncate", bad_truncate)
+            c, _, doc = _call(proxy, "K-torn", rid=2)
+        assert c == 503 and _ec(doc) == "operation_intent_not_durable"
+        assert up.effects == 1
+        # The writer refuses everything further instead of appending after a torn line.
+        # (the torn tail makes the next lookup raise, so nothing is forwarded)
+        with pytest.raises(Exception):  # noqa: B017, PT011
+            _call(proxy, "K-next", rid=3)
+        assert up.effects == 1
+        with pytest.raises(OSError, match="closed to further writes"):
+            w.append(ToolReceipt(tool="x", call_id="late"))
+    finally:
+        up.close()

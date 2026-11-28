@@ -705,6 +705,7 @@ class ReceiptLogWriter:
         )
         self._seen_call_ids: set[str] = set()
         self._op_index: dict[str, ReceiptLogEntry] = {}
+        self._unsafe_reason = ""
         self._open_intents: dict[str, ReceiptLogEntry] = {}
         self._prev_origin_intents: dict[str, ReceiptLogEntry] = {}
         self._id_index: dict[str, ReceiptLogEntry] = {}
@@ -1000,6 +1001,11 @@ class ReceiptLogWriter:
         record can fail closed.
         """
         with self._lock, _exclusive_log_lock(self.log_path):
+            if self._unsafe_reason:
+                raise OSError(
+                    f"Receipt log writer is closed to further writes ({self._unsafe_reason}); "
+                    "inspect the log and restart."
+                )
             self._sync_from_disk_locked()
             if receipt.session_id and receipt.session_id != self._session_id:
                 raise ProvenanceError(
@@ -1022,9 +1028,10 @@ class ReceiptLogWriter:
             seq = len(self._merkle)
             chain_sha = self._merkle.append(signed)
             self._seen_call_ids.add(signed.call_id)
-            size_before = self.log_path.stat().st_size if self.log_path.exists() else 0
+            size_before: int | None = None
             fsync_error: OSError | None = None
             try:
+                size_before = self.log_path.stat().st_size if self.log_path.exists() else 0
                 proof = self._merkle.inclusion_proof(seq)
                 prev_anchor = (
                     self._initial_chain_hash
@@ -1075,9 +1082,16 @@ class ReceiptLogWriter:
                 # sequence on disk and in memory stay in step, and drop any partial line.
                 self._merkle.rollback_last()
                 self._seen_call_ids.discard(signed.call_id)
-                with contextlib.suppress(OSError):
-                    if self.log_path.exists() and self.log_path.stat().st_size > size_before:
+                try:
+                    if (
+                        size_before is not None
+                        and self.log_path.exists()
+                        and self.log_path.stat().st_size > size_before
+                    ):
                         os.truncate(self.log_path, size_before)
+                except OSError as trunc_exc:
+                    # A partial line may remain: write nothing further to this log.
+                    self._unsafe_reason = f"log tail could not be restored: {trunc_exc}"
                 raise
             self._synced_lines += 1
             self._index_operation(entry)
