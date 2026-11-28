@@ -56,6 +56,7 @@ _SCRUBBED_EXACT_ENV_KEYS: Final[frozenset[str]] = frozenset(
 )
 _GENESIS_CHAIN_HEX: Final[str] = "0" * 64
 OPERATION_INTENT_CODE: Final[str] = "operation_intent"
+OPERATION_INTENT_TOOL: Final[str] = "operation_intent"
 OPERATION_INTENT_CLEARED_CODE: Final[str] = "operation_intent_cleared"
 
 
@@ -705,6 +706,7 @@ class ReceiptLogWriter:
         self._seen_call_ids: set[str] = set()
         self._op_index: dict[str, ReceiptLogEntry] = {}
         self._open_intents: dict[str, ReceiptLogEntry] = {}
+        self._prev_origin_intents: dict[str, ReceiptLogEntry] = {}
         self._id_index: dict[str, ReceiptLogEntry] = {}
         self._synced_lines = 0
 
@@ -721,13 +723,85 @@ class ReceiptLogWriter:
                     prev_entry.aer1.get("id"), str
                 ):
                     self._id_index[str(prev_entry.aer1["id"])] = prev_entry
-                self._index_operation(prev_entry)
+                self._index_operation(prev_entry, from_prev=True)
 
         with _exclusive_log_lock(self.log_path):
             if truncate and self.log_path.exists():
                 self.log_path.unlink()
             elif self.log_path.exists() and self.log_path.stat().st_size > 0:
                 self._sync_from_disk_locked(prev_log_requested=prev_log_path is not None)
+
+        # Rotation: an intent still open in the predecessor log must not be lost when this log
+        # becomes the new head, or a third-generation proxy would forward the call again.
+        for key, prev_intent in list(self._prev_origin_intents.items()):
+            self.append(
+                ToolReceipt(
+                    call_id=f"intent-carry-{uuid4().hex[:12]}",
+                    tool=OPERATION_INTENT_TOOL,
+                    ok=False,
+                    executed=False,
+                    error_code=OPERATION_INTENT_CODE,
+                    args=dict(prev_intent.receipt.args),
+                    output=(
+                        f"Open intent for operation_key={key!r} carried forward from the "
+                        "previous log."
+                    ),
+                    endpoint_id=prev_intent.receipt.endpoint_id,
+                ),
+                operation_key=key,
+                operation_input_sha256=prev_intent.operation_input_sha256,
+            )
+
+    def resolve_intent(
+        self, operation_key: str, outcome: str, *, note: str = ""
+    ) -> ReceiptLogEntry:
+        """Operator resolution of an in-doubt key by appending a signed record.
+
+        `outcome="not-executed"` closes the intent with `operation_intent_cleared`; a retry with
+        the key is then forwarded. `outcome="executed"` commits a receipt (`ok=False`,
+        `executed=True`, `operation_resolved_executed`, result not captured) so a retry replays
+        it and is not forwarded. Raises `ValueError` if the key has no open intent.
+        """
+        key = operation_key.strip()
+        if outcome not in {"executed", "not-executed"}:
+            raise ValueError("outcome must be 'executed' or 'not-executed'")
+        intent = self.lookup_open_intent(key)
+        if intent is None:
+            raise ValueError(f"No open intent for operation_key={key!r}.")
+        tool = str(intent.receipt.args.get("intended_tool") or "<unknown>")
+        suffix = f" Note: {note}" if note else ""
+        if outcome == "not-executed":
+            return self.append(
+                ToolReceipt(
+                    call_id=f"intent-resolved-{uuid4().hex[:12]}",
+                    tool=OPERATION_INTENT_TOOL,
+                    ok=False,
+                    executed=False,
+                    error_code=OPERATION_INTENT_CLEARED_CODE,
+                    args=dict(intent.receipt.args),
+                    output=f"Operator resolved operation_key={key!r} as not executed.{suffix}",
+                    endpoint_id=intent.receipt.endpoint_id,
+                ),
+                operation_key=key,
+                operation_input_sha256=intent.operation_input_sha256,
+            )
+        return self.append(
+            ToolReceipt(
+                call_id=f"intent-resolved-{uuid4().hex[:12]}",
+                tool=tool,
+                ok=False,
+                executed=True,
+                error_code="operation_resolved_executed",
+                args={},
+                output=(
+                    f"Operator resolved operation_key={key!r} as executed; the result was not "
+                    f"captured.{suffix}"
+                ),
+                endpoint_id=intent.receipt.endpoint_id,
+            ),
+            operation_key=key,
+            operation_input_sha256=intent.operation_input_sha256,
+        )
 
     @property
     def merkle_log(self) -> MerkleReceiptLog:
@@ -825,7 +899,7 @@ class ReceiptLogWriter:
             self._index_operation(entry)
         self._synced_lines = len(raw_lines)
 
-    def _index_operation(self, entry: ReceiptLogEntry) -> None:
+    def _index_operation(self, entry: ReceiptLogEntry, *, from_prev: bool = False) -> None:
         """Update the operation-key indexes for one entry (caller holds the writer lock).
 
         Intent records (`operation_intent`) mark a keyed call that was about to be forwarded;
@@ -838,14 +912,24 @@ class ReceiptLogWriter:
         code = entry.receipt.error_code
         if code == OPERATION_INTENT_CODE:
             if key not in self._op_index:
-                self._open_intents.setdefault(key, entry)
+                if from_prev:
+                    if key not in self._open_intents:
+                        self._open_intents[key] = entry
+                        self._prev_origin_intents[key] = entry
+                else:
+                    # An intent in the active log (for example a carried-forward one) supersedes
+                    # the one seeded from the predecessor log.
+                    self._open_intents[key] = entry
+                    self._prev_origin_intents.pop(key, None)
             return
         if code == OPERATION_INTENT_CLEARED_CODE:
             self._open_intents.pop(key, None)
+            self._prev_origin_intents.pop(key, None)
             return
         if key not in self._op_index:
             self._op_index[key] = entry
         self._open_intents.pop(key, None)
+        self._prev_origin_intents.pop(key, None)
 
     def lookup_open_intent(self, operation_key: str) -> ReceiptLogEntry | None:
         """Return the intent record for a key that was started but never completed (or None)."""
@@ -899,8 +983,14 @@ class ReceiptLogWriter:
         operation_key: str | None = None,
         operation_input_sha256: str | None = None,
         cached_rpc_result: dict[str, object] | None = None,
+        require_fsync: bool = False,
     ) -> ReceiptLogEntry:
-        """Sign `receipt`, update the Merkle log, and atomically flush one JSONL line to disk."""
+        """Sign `receipt`, update the Merkle log, and atomically flush one JSONL line to disk.
+
+        `fsync` errors are ignored by default. With `require_fsync=True` they propagate (after the
+        line has been written and counted), so a caller that must not proceed without a durable
+        record can fail closed.
+        """
         with self._lock, _exclusive_log_lock(self.log_path):
             self._sync_from_disk_locked()
             if receipt.session_id and receipt.session_id != self._session_id:
@@ -966,8 +1056,15 @@ class ReceiptLogWriter:
             with self.log_path.open("a", encoding="utf-8") as handle:
                 handle.write(serialized + "\n")
                 handle.flush()
-                with contextlib.suppress(OSError):
-                    os.fsync(handle.fileno())
+                if require_fsync:
+                    try:
+                        os.fsync(handle.fileno())
+                    except OSError:
+                        self._synced_lines += 1
+                        raise
+                else:
+                    with contextlib.suppress(OSError):
+                        os.fsync(handle.fileno())
             self._synced_lines += 1
             return entry
 

@@ -4,28 +4,33 @@ pinning, and durable Lost-Response Contract (`A1`–`A5`) idempotent operation r
 Double-write protection for keyed `tools/call` requests (0.6.9, unreleased):
 
 * In-flight guard. The server is threaded. A per-operation-key lock makes a second request with
-  the same key wait for the first to finish, then take the normal path: replay the recorded
-  result, or (if the first ended without a committed result) see the open intent below. Requests
-  with different keys stay fully concurrent. The guard is per process; two proxy processes
-  sharing one log are not coordinated by it.
-* Intent record. Before a keyed `tools/call` is forwarded, an `operation_intent` receipt carrying
-  the key and the input commitment is appended and fsynced through `ReceiptLogWriter`. A
-  committed receipt for the key, or an `operation_intent_cleared` marker (written when the
-  upstream rejected the call before executing it, HTTP status below 500), closes the intent. If
-  the proxy dies, or the upstream transport fails, after forwarding and before a result is
-  recorded, the intent stays open. A retry with the same key and same input is then NOT
-  forwarded: it gets HTTP 409 with JSON-RPC error code -32003, `error_code`
-  `operation_in_doubt`, and an indeterminate (`executed=True`, `ok=False`) receipt is recorded.
-  The proxy cannot tell whether the upstream applied the call; resolving it is for the operator.
-  A retry with different parameters still gets the existing 409 / -32602 mismatch refusal.
-  `GET /receipts/<key>` is unchanged (an in-doubt key still returns 404 there).
-* Intent receipts use tool `operation_intent` so they do not read as a call to the real tool.
+  the same key wait for the first, then take the normal path: replay the recorded result, or get
+  the in-doubt refusal below. Different keys stay concurrent. A waiter gives up after
+  `inflight_timeout_s` with HTTP 503 / -32004 `operation_in_flight` and forwards nothing. The guard
+  is per process; two proxy processes sharing one log are not coordinated by it.
+* Intent record. Before a keyed `tools/call` is forwarded, an `operation_intent` entry carrying
+  the key and the input commitment is appended through `ReceiptLogWriter` with `fsync` required:
+  if it cannot be written the call is not forwarded (HTTP 503 / -32005
+  `operation_intent_not_durable`). A committed receipt for the key closes the intent, as does an
+  `operation_intent_cleared` entry, written when the connection to the upstream was never
+  established or the upstream answered with a status below 500. The intent stays open after a
+  failure that may have happened after the request was sent (reset, read timeout), after any 5xx,
+  and after a crash. A retry with the same key and arguments is then NOT forwarded: HTTP 409,
+  JSON-RPC -32003, `error_code` `operation_in_doubt`. The receipt recorded for it uses the
+  existing code `mcp_http_upstream_indeterminate`. Different arguments still get the 409 / -32602
+  mismatch refusal. A 2xx with no parseable JSON-RPC response records an indeterminate receipt and
+  closes the key.
+* Resolution. `GET /receipts/<key>` reports an open intent as HTTP 409 `status: in_doubt`. An
+  operator closes it with `resolve_operation` / `epistemic-guard resolve-intent`. Open intents are
+  carried into a new log when it is opened with `prev_log_path`.
+* Intent entries use tool `operation_intent` so they do not read as a call to the real tool.
 """
 
 from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import http.server
 import json
 import threading
@@ -42,6 +47,7 @@ from epistemic_guard.mcp_proxy import (
     _PRE_EXEC_JSONRPC_CODES,
     OPERATION_INTENT_CLEARED_CODE,
     OPERATION_INTENT_CODE,
+    OPERATION_INTENT_TOOL,
     ReceiptLogWriter,
     _classify_mcp_result,
     _coerce_scalar,
@@ -135,6 +141,74 @@ def _parse_sse_jsonrpc_messages(raw_body: bytes) -> list[dict[str, object]]:
     return messages
 
 
+class _InFlightTimeoutError(Exception):
+    """A same-key request waited past `inflight_timeout_s` behind an unfinished call."""
+
+
+class _ConnPhase:
+    """Records whether the TCP (and TLS) connection to the upstream was established."""
+
+    def __init__(self) -> None:
+        self.connected = False
+
+
+class _TrackedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, *args: Any, phase: _ConnPhase, **kwargs: Any) -> None:  # noqa: ANN401
+        super().__init__(*args, **kwargs)
+        self._phase = phase
+
+    def connect(self) -> None:
+        super().connect()
+        self._phase.connected = True
+
+
+class _TrackedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *args: Any, phase: _ConnPhase, **kwargs: Any) -> None:  # noqa: ANN401
+        super().__init__(*args, **kwargs)
+        self._phase = phase
+
+    def connect(self) -> None:
+        super().connect()  # includes the TLS handshake
+        self._phase.connected = True
+
+
+class _TrackedHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, phase: _ConnPhase) -> None:
+        super().__init__()
+        self._phase = phase
+
+    def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(  # type: ignore[arg-type]
+            lambda *a, **k: _TrackedHTTPConnection(*a, phase=self._phase, **k), req
+        )
+
+
+class _TrackedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, phase: _ConnPhase) -> None:
+        super().__init__()
+        self._phase = phase
+
+    def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(  # type: ignore[arg-type]
+            lambda *a, **k: _TrackedHTTPSConnection(*a, phase=self._phase, **k),
+            req,
+            context=self._context,  # type: ignore[attr-defined]
+        )
+
+
+def _provably_unsent(exc: BaseException, phase: _ConnPhase) -> bool:
+    """True only when the failure happened before any request bytes could have been sent.
+
+    That is the case when the connection (including the TLS handshake) was never established:
+    connection refused, name resolution failure, a connect timeout, a certificate failure. Any
+    failure after the connection was up (a read timeout, a reset, a truncated body) may have
+    come after the upstream received the request and is not included.
+    """
+    if isinstance(exc, urllib.error.HTTPError):
+        return False
+    return not phase.connected and isinstance(exc, (urllib.error.URLError, OSError, ValueError))
+
+
 class McpStreamableHttpProxy:
     """Mediates JSON-RPC 2.0 Streamable HTTP / SSE requests to an upstream MCP endpoint."""
 
@@ -149,6 +223,7 @@ class McpStreamableHttpProxy:
         filter_web_results: bool = False,
         timeout_s: float = 30.0,
         pin_file: Path | str | None = None,
+        inflight_timeout_s: float = 120.0,
     ) -> None:
         parsed = urllib.parse.urlsplit(upstream_url.strip())
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
@@ -162,6 +237,7 @@ class McpStreamableHttpProxy:
         self.raise_on_rugpull = raise_on_rugpull
         self.filter_web_results = filter_web_results
         self.timeout_s = timeout_s
+        self.inflight_timeout_s = inflight_timeout_s
         self._lock = threading.Lock()
         self._call_seq = 0
         self._key_locks: dict[str, list[Any]] = {}
@@ -192,6 +268,22 @@ class McpStreamableHttpProxy:
         """Lost-Response Contract `A3` & `A5`: resolve committed digest by `K` or `receipt_id`."""
         entry = self.writer.lookup_receipt_or_operation(operation_key)
         if entry is None:
+            open_intent = self.writer.lookup_open_intent(operation_key)
+            if open_intent is not None:
+                return (
+                    409,
+                    {
+                        "status": "in_doubt",
+                        "operation_key": operation_key,
+                        "error_code": "operation_in_doubt",
+                        "tool": str(open_intent.receipt.args.get("intended_tool") or ""),
+                        "error": (
+                            f"operation_key={operation_key!r} was forwarded and no outcome was "
+                            "recorded. Do not retry under a new key. Resolve it with "
+                            "`epistemic-guard resolve-intent` or `resolve_operation`."
+                        ),
+                    },
+                )
             return (
                 404,
                 {
@@ -419,11 +511,11 @@ class McpStreamableHttpProxy:
                 tool=tool_name,
                 ok=False,
                 executed=True,
-                error_code="operation_in_doubt",
+                error_code="mcp_http_upstream_indeterminate",
                 args=args_map,
                 output=(
-                    f"Operation key {op_key!r} was forwarded earlier but no outcome was recorded; "
-                    "not re-executed. Whether the upstream applied it is unknown."
+                    f"operation_in_doubt: key {op_key!r} was forwarded earlier but no outcome "
+                    "was recorded; not re-executed. Whether the upstream applied it is unknown."
                 ),
                 tool_definition_sha256=tool_def_sha,
                 endpoint_id=self.upstream_url,
@@ -451,23 +543,68 @@ class McpStreamableHttpProxy:
             json.dumps(in_doubt_rpc, separators=(",", ":")).encode("utf-8"),
         )
 
+    def _open_upstream(self, req: urllib.request.Request, phase: _ConnPhase) -> Any:  # noqa: ANN401
+        opener = urllib.request.build_opener(
+            _TrackedHTTPHandler(phase), _TrackedHTTPSHandler(phase)
+        )
+        return opener.open(req, timeout=self.timeout_s)
+
+    def _intent_failed_response(
+        self, op_key: str, rpc_id: object, exc: BaseException
+    ) -> tuple[int, dict[str, str], bytes]:
+        doc = {
+            "jsonrpc": "2.0",
+            "id": rpc_id,
+            "error": {
+                "code": -32005,
+                "message": (
+                    f"Could not durably record intent for operation_key={op_key!r} ({exc}); "
+                    "the call was not forwarded."
+                ),
+                "data": {"error_code": "operation_intent_not_durable", "operation_key": op_key},
+            },
+        }
+        return (
+            503,
+            {
+                "Content-Type": "application/json",
+                "X-Epistemic-Guard-Outcome": "operation_intent_not_durable",
+            },
+            json.dumps(doc, separators=(",", ":")).encode("utf-8"),
+        )
+
+    def resolve_operation(
+        self, operation_key: str, outcome: str, *, note: str = ""
+    ) -> dict[str, object]:
+        """Operator resolution of an in-doubt key (`executed` or `not-executed`); see
+        `ReceiptLogWriter.resolve_intent`. Returns the appended receipt's call id and code.
+        """
+        entry = self.writer.resolve_intent(operation_key, outcome, note=note)
+        return {
+            "operation_key": operation_key.strip(),
+            "outcome": outcome,
+            "call_id": entry.receipt.call_id,
+            "error_code": entry.receipt.error_code,
+        }
+
     def _clear_intent(
         self,
         op_key: str | None,
         input_sha: str | None,
         tool_name: str,
+        reason: str,
     ) -> None:
         if op_key is None:
             return
         self.writer.append(
             ToolReceipt(
                 call_id=self._next_call_id("http-intent-cleared"),
-                tool="operation_intent",
+                tool=OPERATION_INTENT_TOOL,
                 ok=False,
                 executed=False,
                 error_code=OPERATION_INTENT_CLEARED_CODE,
                 args={"intended_tool": tool_name},
-                output=f"Upstream rejected operation_key={op_key!r} before executing it.",
+                output=f"Operation_key={op_key!r} treated as not executed: {reason}.",
                 endpoint_id=self.upstream_url,
             ),
             operation_key=op_key,
@@ -486,10 +623,15 @@ class McpStreamableHttpProxy:
                 slot = [threading.Lock(), 0]
                 self._key_locks[op_key] = slot
             slot[1] += 1
+        acquired = False
         try:
-            with slot[0]:
-                yield
+            acquired = slot[0].acquire(timeout=self.inflight_timeout_s)
+            if not acquired:
+                raise _InFlightTimeoutError(op_key)
+            yield
         finally:
+            if acquired:
+                slot[0].release()
             with self._lock:
                 slot[1] -= 1
                 if slot[1] == 0:
@@ -507,8 +649,34 @@ class McpStreamableHttpProxy:
             pre = json.loads(raw_body.decode("utf-8"))
             if isinstance(pre, Mapping) and pre.get("method") == "tools/call":
                 guard_key = _extract_operation_key(pre, hdrs)
-        with self._operation_guard(guard_key):
-            return self._handle_post_impl(raw_body, hdrs)
+        try:
+            with self._operation_guard(guard_key):
+                return self._handle_post_impl(raw_body, hdrs)
+        except _InFlightTimeoutError:
+            rpc_id: object = None
+            with contextlib.suppress(Exception):
+                rpc_id = json.loads(raw_body.decode("utf-8")).get("id")
+            doc = {
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "error": {
+                    "code": -32004,
+                    "message": (
+                        f"Operation {guard_key!r} is still in flight; waited "
+                        f"{self.inflight_timeout_s:g}s. Nothing was forwarded for this request."
+                    ),
+                    "data": {"error_code": "operation_in_flight", "operation_key": guard_key},
+                },
+            }
+            return (
+                503,
+                {
+                    "Content-Type": "application/json",
+                    "X-Epistemic-Guard-Outcome": "operation_in_flight",
+                    "Retry-After": "5",
+                },
+                json.dumps(doc, separators=(",", ":")).encode("utf-8"),
+            )
 
     def _handle_post_impl(
         self,
@@ -648,23 +816,33 @@ class McpStreamableHttpProxy:
                         return self._in_doubt_response(
                             op_key, tool_name, args_map, tool_def_sha, rpc_id
                         )
-                    self.writer.append(
-                        ToolReceipt(
-                            call_id=self._next_call_id("http-intent"),
-                            tool="operation_intent",
-                            ok=False,
-                            executed=False,
-                            error_code=OPERATION_INTENT_CODE,
-                            args={"intended_tool": tool_name},
-                            output=(
-                                f"Intent recorded before forwarding tools/call '{tool_name}' "
-                                f"under operation_key={op_key!r}."
+                    try:
+                        self.writer.append(
+                            ToolReceipt(
+                                call_id=self._next_call_id("http-intent"),
+                                tool=OPERATION_INTENT_TOOL,
+                                ok=False,
+                                executed=False,
+                                error_code=OPERATION_INTENT_CODE,
+                                args={"intended_tool": tool_name},
+                                output=(
+                                    f"Intent recorded before forwarding tools/call "
+                                    f"'{tool_name}' under operation_key={op_key!r}."
+                                ),
+                                endpoint_id=self.upstream_url,
                             ),
-                            endpoint_id=self.upstream_url,
-                        ),
-                        operation_key=op_key,
-                        operation_input_sha256=input_sha,
-                    )
+                            operation_key=op_key,
+                            operation_input_sha256=input_sha,
+                            require_fsync=True,
+                        )
+                    except OSError as exc:
+                        # Fail closed: without a durable intent the call is not forwarded.
+                        # If the line did reach the log, close it again (best effort).
+                        with contextlib.suppress(Exception):
+                            self._clear_intent(
+                                op_key, input_sha, tool_name, "intent write failed, not forwarded"
+                            )
+                        return self._intent_failed_response(op_key, rpc_id, exc)
 
         fwd_headers = {
             "Content-Type": "application/json",
@@ -680,8 +858,9 @@ class McpStreamableHttpProxy:
             headers=fwd_headers,
             method="POST",
         )
+        phase = _ConnPhase()
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+            with self._open_upstream(req, phase) as resp:
                 status_code = int(resp.status)
                 content_type = str(resp.headers.get("Content-Type") or "application/json")
                 mcp_sess_hdr = resp.headers.get("Mcp-Session-Id")
@@ -704,7 +883,9 @@ class McpStreamableHttpProxy:
                     )
                 )
                 if int(exc.code) < 500:
-                    self._clear_intent(op_key, input_sha, tool_name)
+                    self._clear_intent(
+                        op_key, input_sha, tool_name, f"upstream answered HTTP {exc.code}"
+                    )
             rpc_err = {
                 "jsonrpc": "2.0",
                 "id": rpc_id,
@@ -736,6 +917,10 @@ class McpStreamableHttpProxy:
                         endpoint_id=self.upstream_url,
                     )
                 )
+                if _provably_unsent(exc, phase):
+                    self._clear_intent(
+                        op_key, input_sha, tool_name, "request was never sent to the upstream"
+                    )
             rpc_drop = {
                 "jsonrpc": "2.0",
                 "id": rpc_id,
@@ -807,6 +992,30 @@ class McpStreamableHttpProxy:
             if matched_resp is None and rpc_messages:
                 matched_resp = rpc_messages[-1]
 
+            if matched_resp is None:
+                # 2xx (or any non-error status) without a JSON-RPC response: the outcome is
+                # unknown. Record it and close the intent as completed-indeterminate.
+                cid = self._next_call_id("http-no-response")
+                entry = self.writer.append(
+                    ToolReceipt(
+                        call_id=cid,
+                        tool=tool_name,
+                        ok=False,
+                        executed=True,
+                        error_code="mcp_http_upstream_indeterminate",
+                        args=args_map,
+                        output=(
+                            f"Upstream answered HTTP {status_code} with no parseable JSON-RPC "
+                            "response; outcome unknown."
+                        ),
+                        tool_definition_sha256=tool_def_sha,
+                        endpoint_id=self.upstream_url,
+                    ),
+                    operation_key=op_key,
+                    operation_input_sha256=input_sha,
+                )
+                out_headers["X-Epistemic-Guard-Replayed"] = "false"
+                out_headers["X-Epistemic-Guard-Receipt-Id"] = entry.receipt.call_id
             if matched_resp is not None:
                 active_resp = matched_resp
                 if self.filter_web_results and not is_sse:

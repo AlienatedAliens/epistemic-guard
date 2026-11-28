@@ -6,7 +6,6 @@ import http.server
 import json
 import threading
 import time
-import urllib.request
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -15,12 +14,14 @@ import pytest
 from epistemic_guard.http_proxy import McpStreamableHttpProxy
 from epistemic_guard.mcp_proxy import ReceiptLogWriter
 from epistemic_guard.provenance import SignerFactory
+from epistemic_guard.schemas import ToolReceipt
 
 
 class _Upstream:
     """Slow fake MCP upstream that counts executed `tools/call` requests per key."""
 
-    def __init__(self, delay_s: float = 0.0, status: int = 200) -> None:
+    def __init__(self, delay_s: float = 0.0, status: int = 200, empty_ok: bool = False) -> None:
+        self.empty_ok = empty_ok
         self.delay_s = delay_s
         self.status = status
         self.effects = 0
@@ -39,6 +40,11 @@ class _Upstream:
                     outer.effects += 1
                 if outer.status != 200:
                     self.send_response(outer.status)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if outer.empty_ok:
+                    self.send_response(200)
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
@@ -65,8 +71,10 @@ class _Upstream:
         self.srv.server_close()
 
 
-def _writer(path: Path) -> ReceiptLogWriter:
+def _writer(path: Path, prev: Path | None = None) -> ReceiptLogWriter:
     signer = SignerFactory.from_master_key(b"\x66" * 32).tool_verified()
+    if prev is not None:
+        return ReceiptLogWriter(path, signer, prev_log_path=prev)
     return ReceiptLogWriter(path, signer, session_id="sess-double-write")
 
 
@@ -87,7 +95,7 @@ def _call(
         }
     ).encode("utf-8")
     code, out_hdrs, out = proxy.handle_post(body, headers=hdrs)
-    return code, out_hdrs, json.loads(out.decode("utf-8"))
+    return code, out_hdrs, (json.loads(out.decode("utf-8")) if out else {})
 
 
 @pytest.fixture
@@ -175,13 +183,13 @@ def test_crash_after_intent_before_completion_is_not_re_executed(tmp_path: Path)
         def boom(*_a: object, **_k: object) -> object:
             raise SystemExit("simulated crash")
 
-        original = urllib.request.urlopen
-        urllib.request.urlopen = boom  # type: ignore[assignment]
+        original = McpStreamableHttpProxy._open_upstream
+        McpStreamableHttpProxy._open_upstream = boom  # type: ignore[method-assign,assignment]
         try:
             with pytest.raises(SystemExit):
                 _call(crashing, "K-crash")
         finally:
-            urllib.request.urlopen = original  # type: ignore[assignment]
+            McpStreamableHttpProxy._open_upstream = original  # type: ignore[method-assign]
         assert up.effects == 0
         lines = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines() if x.strip()]
         assert [ln["receipt"]["error_code"] for ln in lines] == ["operation_intent"]
@@ -195,7 +203,7 @@ def test_crash_after_intent_before_completion_is_not_re_executed(tmp_path: Path)
         assert hdrs["X-Epistemic-Guard-Outcome"] == "operation_in_doubt"
         assert up.effects == 0
         last = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
-        assert last["receipt"]["error_code"] == "operation_in_doubt"
+        assert last["receipt"]["error_code"] == "mcp_http_upstream_indeterminate"
         assert last["receipt"]["executed"] is True and last["receipt"]["ok"] is False
         # A retry with different parameters keeps the existing refusal.
         code2, _, doc2 = _call(restarted, "K-crash", rid=10, path="other.txt")
@@ -240,21 +248,299 @@ def test_upstream_rejection_before_execution_clears_intent(tmp_path: Path) -> No
         up.close()
 
 
-def test_get_receipts_unchanged_for_unfinished_key(tmp_path: Path) -> None:
+def test_get_receipts_reports_in_doubt_for_unfinished_key(tmp_path: Path) -> None:
     up = _Upstream(delay_s=0.0)
     log = tmp_path / "r.jsonl"
     try:
         w = _writer(log)
         proxy = McpStreamableHttpProxy(up.url, w)
-        original = urllib.request.urlopen
-        urllib.request.urlopen = lambda *a, **k: (_ for _ in ()).throw(SystemExit("x"))  # type: ignore[assignment]
-        try:
+        with pytest.MonkeyPatch.context() as m:
+            _crash_forward(m)
             with pytest.raises(SystemExit):
                 _call(proxy, "K-get")
-        finally:
-            urllib.request.urlopen = original  # type: ignore[assignment]
         code, doc = proxy.recover_operation("K-get")
-        assert code == 404 and doc["status"] == "not_found"
+        assert code == 409 and doc["status"] == "in_doubt"
     finally:
         up.close()
 
+
+
+# ---- 0.6.9 review follow-ups -------------------------------------------------------------
+
+
+def _crash_forward(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*_a: object, **_k: object) -> object:
+        raise SystemExit("simulated crash")
+
+    monkeypatch.setattr(McpStreamableHttpProxy, "_open_upstream", boom)
+
+
+def _codes(log: Path) -> list[str]:
+    rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines() if x.strip()]
+    return [r["receipt"]["error_code"] for r in rows]
+
+
+def _ec(doc: dict[str, object]) -> object:
+    return doc["error"]["data"]["error_code"]  # type: ignore[index]
+
+
+def test_5xx_keeps_intent_open(tmp_path: Path) -> None:
+    up = _Upstream(status=503)
+    try:
+        proxy = McpStreamableHttpProxy(up.url, _writer(tmp_path / "r.jsonl"))
+        c1, _, _ = _call(proxy, "K-503")
+        assert c1 == 502
+        up.status = 200
+        c2, _, doc = _call(proxy, "K-503", rid=2)
+        assert c2 == 409 and _ec(doc) == "operation_in_doubt"
+        assert up.effects == 1
+    finally:
+        up.close()
+
+
+def test_connection_refused_clears_intent(tmp_path: Path) -> None:
+    dead = _Upstream()
+    dead_url = dead.url
+    dead.close()  # nothing listens on that port any more
+    up = _Upstream()
+    try:
+        proxy = McpStreamableHttpProxy(dead_url, _writer(tmp_path / "r.jsonl"), timeout_s=2)
+        c1, _, _ = _call(proxy, "K-refused")
+        assert c1 == 502
+        proxy.upstream_url = up.url
+        c2, _, doc = _call(proxy, "K-refused", rid=2)
+        assert c2 == 200 and "result" in doc
+        assert up.effects == 1
+    finally:
+        up.close()
+
+
+def test_read_timeout_keeps_intent_open(tmp_path: Path) -> None:
+    up = _Upstream(delay_s=0.6)
+    try:
+        proxy = McpStreamableHttpProxy(up.url, _writer(tmp_path / "r.jsonl"), timeout_s=0.2)
+        c1, _, _ = _call(proxy, "K-timeout")
+        assert c1 == 502
+        c2, _, doc = _call(proxy, "K-timeout", rid=2)
+        assert c2 == 409 and _ec(doc) == "operation_in_doubt"
+        time.sleep(0.8)
+        assert up.effects == 1
+    finally:
+        up.close()
+
+
+def test_empty_2xx_records_indeterminate_and_closes_intent(tmp_path: Path) -> None:
+    up = _Upstream(empty_ok=True)
+    log = tmp_path / "r.jsonl"
+    try:
+        proxy = McpStreamableHttpProxy(up.url, _writer(log))
+        c1, _, _ = _call(proxy, "K-empty")
+        assert c1 == 200
+        assert _codes(log) == ["operation_intent", "mcp_http_upstream_indeterminate"]
+        c2, h2, _ = _call(proxy, "K-empty", rid=2)
+        assert c2 == 200 and h2["X-Epistemic-Guard-Replayed"] == "true"
+        assert up.effects == 1
+    finally:
+        up.close()
+
+
+def test_completion_append_fails_after_upstream_ran(tmp_path: Path) -> None:
+    up = _Upstream()
+    log = tmp_path / "r.jsonl"
+    try:
+        w = _writer(log)
+        proxy = McpStreamableHttpProxy(up.url, w)
+        real_append = w.append
+
+        def flaky(receipt: ToolReceipt, **kw: object) -> object:
+            if receipt.tool == "write_file":
+                raise RuntimeError("disk gone after the upstream committed")
+            return real_append(receipt, **kw)  # type: ignore[arg-type]
+
+        w.append = flaky  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError):
+            _call(proxy, "K-after")
+        assert up.effects == 1
+        fresh = McpStreamableHttpProxy(up.url, _writer(log))
+        c, _, doc = _call(fresh, "K-after", rid=2)
+        assert c == 409 and _ec(doc) == "operation_in_doubt"
+        assert up.effects == 1
+    finally:
+        up.close()
+
+
+def test_retry_on_same_proxy_after_exception(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    up = _Upstream()
+    try:
+        proxy = McpStreamableHttpProxy(up.url, _writer(tmp_path / "r.jsonl"))
+        _crash_forward(monkeypatch)
+        with pytest.raises(SystemExit):
+            _call(proxy, "K-same")
+        assert proxy._key_locks == {}
+        c, _, doc = _call(proxy, "K-same", rid=2)
+        assert c == 409 and _ec(doc) == "operation_in_doubt"
+        assert up.effects == 0
+    finally:
+        up.close()
+
+
+def test_intent_fsync_failure_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    up = _Upstream()
+    log = tmp_path / "r.jsonl"
+    try:
+        proxy = McpStreamableHttpProxy(up.url, _writer(log))
+
+        def bad_fsync(_fd: int) -> None:
+            raise OSError("fsync failed")
+
+        with monkeypatch.context() as m:
+            m.setattr("epistemic_guard.mcp_proxy.os.fsync", bad_fsync)
+            c, h, doc = _call(proxy, "K-fsync")
+        assert c == 503 and h["X-Epistemic-Guard-Outcome"] == "operation_intent_not_durable"
+        assert _ec(doc) == "operation_intent_not_durable"
+        assert up.effects == 0
+        assert "mcp_http_upstream_indeterminate" not in _codes(log)
+        # Not forwarded and best-effort cleared, so the same key can go through later.
+        c2, _, _ = _call(proxy, "K-fsync", rid=2)
+        assert c2 == 200 and up.effects == 1
+    finally:
+        up.close()
+
+
+def test_waiter_deadline_does_not_forward(tmp_path: Path) -> None:
+    up = _Upstream(delay_s=1.0)
+    try:
+        proxy = McpStreamableHttpProxy(
+            up.url, _writer(tmp_path / "r.jsonl"), inflight_timeout_s=0.2
+        )
+        first = threading.Thread(target=_call, args=(proxy, "K-slow"))
+        first.start()
+        time.sleep(0.15)
+        c, h, doc = _call(proxy, "K-slow", rid=2)
+        assert c == 503 and h["X-Epistemic-Guard-Outcome"] == "operation_in_flight"
+        assert _ec(doc) == "operation_in_flight"
+        first.join(timeout=10)
+        assert up.effects == 1
+        assert proxy._key_locks == {}
+    finally:
+        up.close()
+
+
+def test_open_intent_survives_two_rotations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    up = _Upstream()
+    try:
+        a, b, c = tmp_path / "a.jsonl", tmp_path / "b.jsonl", tmp_path / "c.jsonl"
+        with monkeypatch.context() as m:
+            _crash_forward(m)
+            with pytest.raises(SystemExit):
+                _call(McpStreamableHttpProxy(up.url, _writer(a)), "K-rot")
+        pb = McpStreamableHttpProxy(up.url, _writer(b, prev=a))
+        assert _call(pb, "K-rot", rid=2)[0] == 409
+        pc = McpStreamableHttpProxy(up.url, _writer(c, prev=b))
+        code, _, doc = _call(pc, "K-rot", rid=3)
+        assert code == 409 and _ec(doc) == "operation_in_doubt"
+        assert up.effects == 0
+        # Reopening the same head log with the same prev does not duplicate the carried intent.
+        before = _codes(c).count("operation_intent")
+        _writer(c, prev=b)
+        assert _codes(c).count("operation_intent") == before == 1
+    finally:
+        up.close()
+
+
+def test_in_doubt_receipt_is_indeterminate_to_real_supervisor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from epistemic_guard import ReceiptSupervisor
+
+    up = _Upstream()
+    log = tmp_path / "r.jsonl"
+    try:
+        proxy = McpStreamableHttpProxy(up.url, _writer(log))
+        with monkeypatch.context() as m:
+            _crash_forward(m)
+            with pytest.raises(SystemExit):
+                _call(proxy, "K-sup")
+        _call(proxy, "K-sup", rid=2)
+        last = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
+        in_doubt = ToolReceipt.model_validate(last["receipt"])
+        drop = ToolReceipt(
+            tool="write_file",
+            ok=False,
+            executed=True,
+            error_code="mcp_http_upstream_indeterminate",
+            args={"path": "a.txt"},
+            output="Upstream connection failed before response",
+        )
+        sup = ReceiptSupervisor(device="CPU", warn_on_missing=False)
+        narration = "The write to a.txt failed."
+        v_doubt = sup.verify_narration(narration, receipts=[in_doubt])
+        v_drop = sup.verify_narration(narration, receipts=[drop])
+        assert v_drop.is_valid is False
+        assert v_doubt.is_valid is v_drop.is_valid
+        assert v_doubt.verdict_status == v_drop.verdict_status
+    finally:
+        up.close()
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expect_effects", "expect_replay"),
+    [("not-executed", 1, False), ("executed", 0, True)],
+)
+def test_resolve_intent_outcomes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+    expect_effects: int,
+    expect_replay: bool,
+) -> None:
+    up = _Upstream()
+    try:
+        log = tmp_path / "r.jsonl"
+        with monkeypatch.context() as m:
+            _crash_forward(m)
+            with pytest.raises(SystemExit):
+                _call(McpStreamableHttpProxy(up.url, _writer(log)), "K-res")
+        proxy = McpStreamableHttpProxy(up.url, _writer(log))
+        code, doc = proxy.recover_operation("K-res")
+        assert code == 409 and doc["status"] == "in_doubt"
+        proxy.resolve_operation("K-res", outcome, note="checked upstream")
+        _, hdrs, _ = _call(proxy, "K-res", rid=5)
+        assert up.effects == expect_effects
+        assert (hdrs.get("X-Epistemic-Guard-Replayed") == "true") is expect_replay
+        with pytest.raises(ValueError):
+            proxy.resolve_operation("K-res", outcome)  # nothing open any more
+    finally:
+        up.close()
+
+
+def test_cli_resolve_intent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from epistemic_guard.cli import main as cli_main
+    from epistemic_guard.mcp_proxy import load_or_create_mcp_signer
+
+    up = _Upstream()
+    try:
+        key_file = tmp_path / "signer.key"
+        log = tmp_path / "r.jsonl"
+        signer = load_or_create_mcp_signer(key_file=key_file)
+        proxy = McpStreamableHttpProxy(up.url, ReceiptLogWriter(log, signer))
+        with monkeypatch.context() as m:
+            _crash_forward(m)
+            with pytest.raises(SystemExit):
+                _call(proxy, "K-cli")
+        base = ["resolve-intent", "--log", str(log), "--key", "K-cli", "--key-file", str(key_file)]
+        assert cli_main([*base, "--outcome", "not-executed"]) == 0
+        assert "operation_intent_cleared" in capsys.readouterr().out
+        again = McpStreamableHttpProxy(up.url, ReceiptLogWriter(log, signer))
+        assert _call(again, "K-cli", rid=2)[0] == 200 and up.effects == 1
+        assert cli_main([*base, "--outcome", "executed"]) == 2
+    finally:
+        up.close()

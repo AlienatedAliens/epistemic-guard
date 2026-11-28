@@ -19,7 +19,12 @@ from epistemic_guard.corroboration import corroborate_sources
 from epistemic_guard.exceptions import EpistemicGuardError, ProvenanceError
 from epistemic_guard.http_proxy import run_mcp_http_proxy
 from epistemic_guard.integrations import ReceiptRecorder
-from epistemic_guard.mcp_proxy import run_mcp_stdio_proxy, verify_receipt_log_file
+from epistemic_guard.mcp_proxy import (
+    ReceiptLogWriter,
+    load_or_create_mcp_signer,
+    run_mcp_stdio_proxy,
+    verify_receipt_log_file,
+)
 from epistemic_guard.mcp_server import run_mcp_stdio_server
 from epistemic_guard.models import (
     MODEL_SPECS,
@@ -438,6 +443,34 @@ def _cmd_wrap_config(args: argparse.Namespace) -> int:
         cfg_path.write_text(rendered, encoding="utf-8")
     verb = "unwrapped" if args.unwrap else "wrapped"
     print(f"OK: {verb} {count} MCP server(s) in {cfg_path}")
+    return 0
+
+
+def _cmd_resolve_intent(args: argparse.Namespace) -> int:
+    """Close an in-doubt operation key by appending a signed resolution record."""
+    key_path = Path(args.key_file)
+    if not key_path.exists():
+        print(f"ERROR: key file not found: {key_path}", file=sys.stderr)
+        return 2
+    try:
+        signer = load_or_create_mcp_signer(key_file=key_path)
+        writer = ReceiptLogWriter(args.log, signer)
+        entry = writer.resolve_intent(args.key, args.outcome, note=args.note or "")
+    except (EpistemicGuardError, OSError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    print(
+        json.dumps(
+            {
+                "operation_key": args.key.strip(),
+                "outcome": args.outcome,
+                "call_id": entry.receipt.call_id,
+                "error_code": entry.receipt.error_code,
+                "seq": entry.seq,
+            },
+            sort_keys=True,
+        )
+    )
     return 0
 
 
@@ -876,6 +909,24 @@ def main(argv: list[str] | None = None) -> int:
         help="Target MCP server command and arguments (place after '--')",
     )
 
+    ri = sub.add_parser(
+        "resolve-intent",
+        help=(
+            "Resolve an in-doubt operation key in a mcp-http-proxy log by appending a signed "
+            "record. Stop the proxy first or run it against the same log with care."
+        ),
+    )
+    ri.add_argument("--log", required=True, help="Receipt log (JSONL) of the HTTP proxy")
+    ri.add_argument("--key", required=True, help="The in-doubt operation key")
+    ri.add_argument(
+        "--outcome",
+        required=True,
+        choices=["executed", "not-executed"],
+        help="What actually happened upstream (you must establish this yourself)",
+    )
+    ri.add_argument("--key-file", required=True, help="The proxy's Ed25519 seed file")
+    ri.add_argument("--note", default=None, help="Free-text note recorded in the receipt")
+
     vl = sub.add_parser(
         "verify-log",
         help="Verify Ed25519 signatures and Merkle roots in an mcp-proxy JSONL log",
@@ -1068,6 +1119,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_mcp_stdio_server(device=parsed.device)
     if parsed.command == "verify-log":
         return _cmd_verify_log(parsed)
+    if parsed.command == "resolve-intent":
+        return _cmd_resolve_intent(parsed)
     return _cmd_demo()
 
 
