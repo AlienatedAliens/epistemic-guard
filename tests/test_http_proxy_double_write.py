@@ -748,3 +748,27 @@ def test_honest_narration_stays_verified_over_keyed_logs(
         assert _verdict(b, narr, prompt, wb._pubkey_hex) == (True, "verified")
     finally:
         up.close()
+
+
+def test_recover_does_not_report_not_found_for_key_that_commits_mid_check(
+    tmp_path: Path,
+) -> None:
+    up = _Upstream()
+    try:
+        w = _writer(tmp_path / "r.jsonl")
+        proxy = McpStreamableHttpProxy(up.url, w)
+        real = w.lookup_receipt_or_operation
+        calls = {"n": 0}
+
+        def interleaved(ident: str) -> object:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                _call(proxy, "K-mid")  # the call commits right after the first lookup
+                return None
+            return real(ident)
+
+        w.lookup_receipt_or_operation = interleaved  # type: ignore[method-assign]
+        code, doc = proxy.recover_operation("K-mid")
+        assert code == 200 and doc["status"] == "committed"
+    finally:
+        up.close()

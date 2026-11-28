@@ -287,6 +287,9 @@ class McpStreamableHttpProxy:
                         ),
                     },
                 )
+            # The key may have committed between the first lookup and the in-flight check.
+            entry = self.writer.lookup_receipt_or_operation(operation_key)
+        if entry is None:
             open_intent = self.writer.lookup_open_intent(operation_key)
             if open_intent is not None:
                 return (
@@ -303,6 +306,9 @@ class McpStreamableHttpProxy:
                         ),
                     },
                 )
+            late = self.writer.lookup_receipt_or_operation(operation_key)
+            if late is not None:  # committed while the checks above ran
+                return self.recover_operation(operation_key)
             return (
                 404,
                 {
