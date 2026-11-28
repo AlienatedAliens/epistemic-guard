@@ -11,7 +11,7 @@ import json
 import math
 import urllib.parse
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import Any, ParamSpec, Protocol, TypeVar, overload, runtime_checkable
+from typing import Any, Final, ParamSpec, Protocol, TypeVar, overload, runtime_checkable
 
 from epistemic_guard.exceptions import EpistemicGuardError
 from epistemic_guard.provenance import DomainSigner
@@ -73,15 +73,31 @@ def _redact_endpoint_id(endpoint_id: str) -> str:
     return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, "", ""))
 
 
+_IDEMPOTENCY_STATUSES: Final[frozenset[str]] = frozenset({"hit", "miss", "conflict", "none"})
+
+
+def _idempotency_status(value: str) -> str:
+    return value if value in _IDEMPOTENCY_STATUSES else "none"
+
+
 def receipt_to_otel_attributes(
     receipt: ToolReceipt,
     *,
     prefix: str = "epistemic_guard",
+    idempotency_status: str = "none",
 ) -> dict[str, str | int | float | bool]:
-    """Export a `ToolReceipt` into flat OpenTelemetry / Langfuse span event attributes."""
+    """Export a `ToolReceipt` into flat OpenTelemetry / Langfuse span event attributes.
+
+    Adds the GenAI semantic-convention keys `gen_ai.operation.name` (`execute_tool`) and
+    `gen_ai.tool.name`, plus `<prefix>.idempotency.status` (`hit`, `miss`, `conflict` or `none`;
+    the proxy reports it in the `X-Epistemic-Guard-Idempotency` response header).
+    """
     out_sha = receipt.output_sha256 or hashlib.sha256(receipt.output.encode("utf-8")).hexdigest()
     aer1 = receipt.to_aer1()
     attrs: dict[str, str | int | float | bool] = {
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": receipt.tool,
+        f"{prefix}.idempotency.status": _idempotency_status(idempotency_status),
         f"{prefix}.receipt.call_id": receipt.call_id,
         f"{prefix}.receipt.tool": receipt.tool,
         f"{prefix}.receipt.executed": receipt.executed,
@@ -144,14 +160,23 @@ def attach_otel_evidence(
     session_id: str = "",
     prefix: str = "epistemic_guard",
     record_events: bool = True,
+    idempotency_status: str = "none",
 ) -> dict[str, str | int | float | bool]:
-    """Stamp tamper-evident receipt digests and supervision verdicts onto an OTel/Langfuse span."""
+    """Stamp tamper-evident receipt digests and supervision verdicts onto an OTel/Langfuse span.
+
+    With receipts present the span also gets `gen_ai.operation.name` = `execute_tool`,
+    `gen_ai.tool.name` (the last receipt's tool) and `<prefix>.idempotency.status`.
+    """
     applied: dict[str, str | int | float | bool] = {
         f"{prefix}.receipt_count": len(receipts),
         f"{prefix}.signed_receipt_count": sum(
             1 for r in receipts if r.signature.startswith("ed25519:")
         ),
     }
+    if receipts:
+        applied["gen_ai.operation.name"] = "execute_tool"
+        applied["gen_ai.tool.name"] = receipts[-1].tool
+        applied[f"{prefix}.idempotency.status"] = _idempotency_status(idempotency_status)
     if merkle_root:
         applied[f"{prefix}.merkle_root"] = merkle_root
     active_sess = session_id or next((r.session_id for r in receipts if r.session_id), "")
@@ -174,7 +199,9 @@ def attach_otel_evidence(
         for rcpt in receipts:
             add_event_fn(
                 f"{prefix}.receipt",
-                receipt_to_otel_attributes(rcpt, prefix=prefix),
+                receipt_to_otel_attributes(
+                    rcpt, prefix=prefix, idempotency_status=idempotency_status
+                ),
             )
     return applied
 
