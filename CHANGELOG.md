@@ -4,34 +4,69 @@ This file starts at 0.6.7. Earlier releases are described by their git tags and 
 
 ## 0.6.9 (unreleased)
 
-Wire-layer and observability changes only. Nothing here changes what the guard concludes about a claim, and
-the supervision verdict logic, claim classifier and taint matcher are untouched. No new performance or
-accuracy figures.
+HTTP proxy, filesystem-probe and observability changes. `supervision.py`, the claim classifier and the taint
+matcher are not modified, but the receipts they read can differ in the cases listed under Changed. No new
+performance or accuracy figures; the tests added here are functional tests, not measurements.
+
+### Changed (on by default; read this before upgrading)
+- **HTTP proxy, keyed `tools/call`: a retry is refused as in doubt when the first attempt has no recorded
+  outcome.** 0.6.8 forwarded such a retry again. Now a retry of the same key and arguments is refused after:
+  a dropped or reset transport after the request was sent, a read timeout, any upstream 5xx, or a proxy crash
+  between the forward and the receipt. Refused means HTTP 409, JSON-RPC code -32003, `data.error_code`
+  `operation_in_doubt`, header `X-Epistemic-Guard-Outcome: operation_in_doubt`, and nothing is forwarded.
+  The proxy cannot tell whether the upstream applied the call. A retry with different arguments gets the
+  existing 409 / -32602 refusal.
+- **Not in doubt (the retry is forwarded):** the connection to the upstream was never established (refused,
+  name not found, connect timeout, TLS certificate failure), or the upstream answered with a status below 500.
+  A status below 500 is treated as not executed on the upstream's word; it is not proof.
+- **A 2xx with no parseable JSON-RPC response** (empty body, SSE without a data frame) now records an
+  indeterminate receipt and closes the key, so a retry replays that record instead of being forwarded. Unkeyed
+  calls get the same receipt; 0.6.8 recorded none.
+- **The in-doubt receipt uses the existing error code `mcp_http_upstream_indeterminate`** (`executed=True`,
+  `ok=False`), so the supervisor treats it like a dropped transport; `operation_in_doubt` appears only in the
+  HTTP response body and header. Each refused retry appends one such receipt.
+- **Log shape:** every keyed forward writes one extra `operation_intent` entry (tool name `operation_intent`,
+  `executed=False`) before forwarding, and closes it with the outcome receipt or an
+  `operation_intent_cleared` entry. Anything that counts log entries sees them.
+- **Filesystem probe, stdio proxy:** a stat error that is not "file not found" (a stale or offline mount,
+  permission denied) is now `probe_stat_error`, tier `probe_unobservable`. Before, it read as an absent file,
+  so a no-op delete on a failing mount could be reported as a verified delete. That claim now reads
+  `unverifiable`.
+- Opt-in only, default off: the probe settle window and eventually-consistent roots (under Added).
 
 ### Fixed (HTTP proxy, `http_proxy.py`)
 - **In-flight race.** Two requests with the same operation key arriving while the first was still upstream
-  were both forwarded. A per-key lock now makes the second wait, then replay the recorded result (or see the
-  in-doubt state below). Different keys stay concurrent. The guard is per process; it does not coordinate two
-  proxy processes that share one log.
+  were both forwarded. A per-key lock now makes the second wait, then replay the recorded result, or get the
+  in-doubt refusal if the first ended without one. Different keys stay concurrent. A waiter gives up after
+  `inflight_timeout_s` (default 120 s, constructor argument; no CLI flag yet) with HTTP 503, JSON-RPC code
+  -32004, `error_code` `operation_in_flight`, `Retry-After: 5`, and forwards nothing.
 - **Crash window.** The receipt used to be written only after the upstream answered, so a proxy that died
-  after the server committed left nothing for a retry to find. An `operation_intent` record (signed, fsynced
-  through `ReceiptLogWriter`) is now appended before a keyed `tools/call` is forwarded. A retry of a key
-  whose intent has no completion is not forwarded: it gets HTTP 409, JSON-RPC code -32003, `error_code`
-  `operation_in_doubt`, and an indeterminate receipt (`executed=True`, `ok=False`) is recorded. An upstream
-  HTTP status below 500 writes an `operation_intent_cleared` marker, since the call did not execute, so a
-  retry is forwarded. A dropped upstream transport leaves the intent open (that outcome is unknown).
-  Behaviour change to be aware of: a retry after a dropped transport used to be forwarded again and now
-  returns `operation_in_doubt`. The proxy cannot tell whether the upstream applied the call; resolving it is
-  the operator's job. Existing replay, the 409 / -32602 parameter-mismatch refusal and `GET /receipts/<key>`
-  are unchanged (an in-doubt key still returns 404 there).
-- Intent records appear in the log as receipts with tool `operation_intent`.
-- New response header `X-Epistemic-Guard-Idempotency` (`hit`, `miss`, `conflict`, `none`) on `tools/call`.
+  after the server committed left nothing for a retry to find. The intent record closes that gap as described
+  above. It is a signed log entry written before the forward. If the intent cannot be written, or its `fsync`
+  fails, the call is not forwarded: HTTP 503, code -32005, `operation_intent_not_durable`. (Other receipt
+  writes still ignore `fsync` errors, as before. An `OSError` from the write itself, such as a full disk,
+  can leave this writer's in-memory state ahead of the file: restart the proxy.)
+- **Operator resolution.** `GET /receipts/<key>` for a key with an open intent now returns HTTP 409 with
+  `"status": "in_doubt"` instead of 404 `not_found`, so a client does not retry under a new key. To close
+  a key, establish what happened upstream and run
+  `epistemic-guard resolve-intent --log LOG --key KEY --outcome executed|not-executed --key-file KEYFILE
+  [--note TEXT]` (library: `ReceiptLogWriter.resolve_intent`, `McpStreamableHttpProxy.resolve_operation`).
+  `not-executed` appends `operation_intent_cleared` and the next retry is forwarded. `executed` commits a
+  receipt (`operation_resolved_executed`, `ok=False`, result not captured) and later retries replay it.
+  Stop the proxy, or accept that two processes write the same log, before running it.
+- **Log rotation.** Open intents are re-written into a new log opened with `--prev-log`, so they survive
+  any number of rotations.
+- New response header `X-Epistemic-Guard-Idempotency` (`hit`, `miss`, `conflict`) on the tools/call responses
+  that go through the replay, conflict, in-doubt and forward-and-record paths, and `none` on forwarded unkeyed
+  calls. It is absent on the pin-refusal, upstream-HTTP-error and transport-error returns. An in-doubt refusal
+  reports `miss` (no recorded result for the key).
 
 ### Added
 - **OpenTelemetry attributes.** `receipt_to_otel_attributes` and `attach_otel_evidence` now emit
   `gen_ai.operation.name` = `execute_tool`, `gen_ai.tool.name` and `epistemic_guard.idempotency.status`
   (`hit`, `miss`, `conflict`, `none`; pass `idempotency_status=`), alongside every existing attribute.
-  OpenTelemetry stays optional; the SDK-backed test skips when it is not installed.
+  OpenTelemetry stays optional; the SDK-backed test skips when it is not installed. Intent receipts exported
+  this way carry tool `operation_intent`, which is not a tool execution.
 - **Filesystem probes can tolerate lagging storage (opt-in).** `mcp-proxy --probe-settle-s N` re-checks a
   probe miss for at most N seconds (capped at 5; default 0, which changes nothing) and records `rechecks`
   and `settled` in the signed observation. `--probe-eventual-root DIR` (repeatable) declares a directory
@@ -40,7 +75,24 @@ accuracy figures.
   `unverifiable` and never `contradicted`. Library: `McpStdioProxy(probe_settle_s=..., probe_eventual_roots=...)`.
 - Prompted by a public comment that an immediate read-back miss is not always a failure.
 
-### Limits, stated plainly
+### Limits of the HTTP double-write protection, stated plainly
+- The in-flight guard is per process. The steps "look up a committed result", "look up an open intent" and
+  "append the intent" are separate log-lock holds, so two proxy processes sharing one log can still both
+  forward the same key. A duplicate that reaches a second process while the first is merely in flight is told
+  `operation_in_doubt`, which is untrue for a moment.
+- JSON-RPC batch bodies are neither guarded nor deduplicated, as before.
+- Do not point a 0.6.8 (or older) proxy at a 0.6.9 log. It would read the `operation_intent` entry as the
+  committed result for the key and replay it.
+- A torn last line in the log (a kill mid-write) still stops the proxy from starting; that is fail-closed and
+  unchanged. Not tested here.
+- The existing receipt for a transport failure says `executed=True` even when the connection was never
+  established; left as it was, since changing it would change verdicts.
+- Tested with a fake HTTP upstream on one machine: concurrent same-key calls forward once, a simulated crash
+  or failed completion write is not re-executed, an unfinished key is in doubt across a restart and across
+  two log rotations. Not tested: multiple processes, a real power loss, TLS upstreams, SSE streams that die
+  midway.
+
+### Limits of the probe settle window, stated plainly
 - Under a declared lagging root a real silent no-op write cannot be told from lag, so it is reported as
   `unverifiable`, not `contradicted`. That is the intended trade-off; it is never reported as verified.
 - The settle wait runs in the proxy's response path, which is why it is capped: at 5 s, shared across all
@@ -49,9 +101,6 @@ accuracy figures.
 - A concurrent writer (a sync client, another process) that touches the file during the wait can make a
   no-op look like a real write, as it could before over microseconds; the wait widens that window. The probe
   compares existence, size, hash and mtime, never the content the tool was asked to write.
-- A stat error that is not "file not found" (a stale or offline mount, permission denied) is now
-  `probe_stat_error`, tier `probe_unobservable`. Before, it read as an absent file, so a no-op delete on a
-  failing mount could be reported as a verified delete.
 - `effect_observation` gains `rechecks`, `settled`, `settle_s` and `lagging_root`, and its `verified` can now be
   null for filesystem probes (it already could for git and SQLite). When a recheck flips a miss to a hit, the
   first-pass reason is not kept, only `rechecks` and `settled`.
