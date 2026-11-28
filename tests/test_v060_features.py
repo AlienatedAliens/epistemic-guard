@@ -496,7 +496,8 @@ def test_http_mcp_proxy_sse_and_lost_response_contract_a1_to_a5(tmp_path: Path) 
         verified = verify_receipt_log_file(
             log_path, expected_pubkey_hex=signer.public_key_bytes.hex()
         )
-        assert verified.entry_count == 4
+        # 0.6.9: one extra `operation_intent` entry for the single keyed forward (op-transfer-001).
+        assert verified.entry_count == 5
     finally:
         proxy_srv.shutdown()
         proxy_srv.server_close()
