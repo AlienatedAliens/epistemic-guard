@@ -240,6 +240,8 @@ class McpStreamableHttpProxy:
         self.raise_on_rugpull = raise_on_rugpull
         self.filter_web_results = filter_web_results
         self.timeout_s = timeout_s
+        if not (inflight_timeout_s > 0) or inflight_timeout_s == float("inf"):
+            raise ValueError("inflight_timeout_s must be a finite number > 0")
         self.inflight_timeout_s = inflight_timeout_s
         self._lock = threading.Lock()
         self._call_seq = 0
@@ -271,6 +273,20 @@ class McpStreamableHttpProxy:
         """Lost-Response Contract `A3` & `A5`: resolve committed digest by `K` or `receipt_id`."""
         entry = self.writer.lookup_receipt_or_operation(operation_key)
         if entry is None:
+            with self._lock:
+                in_flight = operation_key.strip() in self._key_locks
+            if in_flight:
+                return (
+                    409,
+                    {
+                        "status": "in_flight",
+                        "operation_key": operation_key,
+                        "error": (
+                            f"operation_key={operation_key!r} is being executed by this proxy "
+                            "right now; ask again when it finishes."
+                        ),
+                    },
+                )
             open_intent = self.writer.lookup_open_intent(operation_key)
             if open_intent is not None:
                 return (
@@ -580,9 +596,17 @@ class McpStreamableHttpProxy:
         self, operation_key: str, outcome: str, *, note: str = ""
     ) -> dict[str, object]:
         """Operator resolution of an in-doubt key (`executed` or `not-executed`); see
-        `ReceiptLogWriter.resolve_intent`. Returns the appended receipt's call id and code.
+        `ReceiptLogWriter.resolve_intent`. Refused while the key is in flight in this proxy. Run
+        it against the head (active) log. Returns the appended receipt's call id and code.
         """
-        entry = self.writer.resolve_intent(operation_key, outcome, note=note)
+        key = operation_key.strip()
+        try:
+            with self._operation_guard(key, timeout=0):
+                entry = self.writer.resolve_intent(key, outcome, note=note)
+        except _InFlightTimeoutError:
+            raise ValueError(
+                f"operation_key={key!r} is in flight in this proxy; wait for it to finish."
+            ) from None
         return {
             "operation_key": operation_key.strip(),
             "outcome": outcome,
@@ -615,7 +639,9 @@ class McpStreamableHttpProxy:
         )
 
     @contextlib.contextmanager
-    def _operation_guard(self, op_key: str | None) -> Iterator[None]:
+    def _operation_guard(
+        self, op_key: str | None, *, timeout: float | None = None
+    ) -> Iterator[None]:
         """Serialise requests that share one operation key; other keys do not contend."""
         if op_key is None:
             yield
@@ -628,7 +654,9 @@ class McpStreamableHttpProxy:
             slot[1] += 1
         acquired = False
         try:
-            acquired = slot[0].acquire(timeout=self.inflight_timeout_s)
+            acquired = slot[0].acquire(
+                timeout=self.inflight_timeout_s if timeout is None else timeout
+            )
             if not acquired:
                 raise _InFlightTimeoutError(op_key)
             yield
@@ -839,7 +867,10 @@ class McpStreamableHttpProxy:
                                 ok=False,
                                 executed=False,
                                 error_code=OPERATION_INTENT_CODE,
-                                args={"intended_tool": tool_name},
+                                args={
+                                    "intended_tool": tool_name,
+                                    **{f"arg:{k}": v for k, v in args_map.items()},
+                                },
                                 output=(
                                     f"Intent recorded before forwarding tools/call "
                                     f"'{tool_name}' under operation_key={op_key!r}."
@@ -852,11 +883,17 @@ class McpStreamableHttpProxy:
                         )
                     except OSError as exc:
                         # Fail closed: without a durable intent the call is not forwarded.
-                        # If the line did reach the log, close it again (best effort).
+                        # If the line did reach the log (fsync failed after the write), close it
+                        # again; if the write itself failed the writer rolled it back and there
+                        # is nothing to close.
                         with contextlib.suppress(Exception):
-                            self._clear_intent(
-                                op_key, input_sha, tool_name, "intent write failed, not forwarded"
-                            )
+                            if self.writer.lookup_open_intent(op_key) is not None:
+                                self._clear_intent(
+                                    op_key,
+                                    input_sha,
+                                    tool_name,
+                                    "intent write failed, not forwarded",
+                                )
                         return self._intent_failed_response(op_key, rpc_id, exc)
 
         fwd_headers = {

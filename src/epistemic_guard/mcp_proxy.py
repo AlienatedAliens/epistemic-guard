@@ -758,9 +758,10 @@ class ReceiptLogWriter:
         """Operator resolution of an in-doubt key by appending a signed record.
 
         `outcome="not-executed"` closes the intent with `operation_intent_cleared`; a retry with
-        the key is then forwarded. `outcome="executed"` commits a receipt (`ok=False`,
-        `executed=True`, `operation_resolved_executed`, result not captured) so a retry replays
-        it and is not forwarded. Raises `ValueError` if the key has no open intent.
+        the key is then forwarded. `outcome="executed"` commits a success receipt (`ok=True`,
+        `executed=True`, the original tool and arguments; the output says the result was not
+        captured) so a retry replays it and is not forwarded. Raises `ValueError` if the key has
+        no open intent.
         """
         key = operation_key.strip()
         if outcome not in {"executed", "not-executed"}:
@@ -785,14 +786,17 @@ class ReceiptLogWriter:
                 operation_key=key,
                 operation_input_sha256=intent.operation_input_sha256,
             )
+        orig_args = {
+            k[4:]: v for k, v in intent.receipt.args.items() if k.startswith("arg:")
+        }
         return self.append(
             ToolReceipt(
                 call_id=f"intent-resolved-{uuid4().hex[:12]}",
                 tool=tool,
-                ok=False,
+                ok=True,
                 executed=True,
-                error_code="operation_resolved_executed",
-                args={},
+                error_code="",
+                args=orig_args,
                 output=(
                     f"Operator resolved operation_key={key!r} as executed; the result was not "
                     f"captured.{suffix}"
@@ -1014,58 +1018,71 @@ class ReceiptLogWriter:
             seq = len(self._merkle)
             chain_sha = self._merkle.append(signed)
             self._seen_call_ids.add(signed.call_id)
-            proof = self._merkle.inclusion_proof(seq)
-            prev_anchor = (
-                self._initial_chain_hash
-                if seq == 0 and self._initial_chain_hash != _GENESIS_CHAIN_HEX
-                else None
-            )
-            entry_sig = self._signer.sign_log_entry(
-                seq=seq,
-                session_id=signed.session_id,
-                leaf_sha256=proof.leaf_sha256,
-                prev_chain_sha256=prev_anchor or _GENESIS_CHAIN_HEX,
-                chain_sha256=chain_sha,
-                merkle_root=proof.root_sha256,
-            )
-            clean_op = operation_key.strip() if operation_key and operation_key.strip() else None
-            entry = ReceiptLogEntry(
-                seq=seq,
-                receipt=signed,
-                public_key_hex=self._pubkey_hex,
-                leaf_sha256=proof.leaf_sha256,
-                chain_sha256=chain_sha,
-                merkle_root=proof.root_sha256,
-                entry_signature=entry_sig,
-                prev_chain_sha256=prev_anchor,
-                aer1=signed.to_aer1() if self._include_aer1 else None,
-                operation_key=clean_op,
-                operation_input_sha256=operation_input_sha256 if clean_op else None,
-                cached_rpc_result=cached_rpc_result if clean_op else None,
-            )
+            size_before = self.log_path.stat().st_size if self.log_path.exists() else 0
+            fsync_error: OSError | None = None
+            try:
+                proof = self._merkle.inclusion_proof(seq)
+                prev_anchor = (
+                    self._initial_chain_hash
+                    if seq == 0 and self._initial_chain_hash != _GENESIS_CHAIN_HEX
+                    else None
+                )
+                entry_sig = self._signer.sign_log_entry(
+                    seq=seq,
+                    session_id=signed.session_id,
+                    leaf_sha256=proof.leaf_sha256,
+                    prev_chain_sha256=prev_anchor or _GENESIS_CHAIN_HEX,
+                    chain_sha256=chain_sha,
+                    merkle_root=proof.root_sha256,
+                )
+                clean_op = (
+                    operation_key.strip() if operation_key and operation_key.strip() else None
+                )
+                entry = ReceiptLogEntry(
+                    seq=seq,
+                    receipt=signed,
+                    public_key_hex=self._pubkey_hex,
+                    leaf_sha256=proof.leaf_sha256,
+                    chain_sha256=chain_sha,
+                    merkle_root=proof.root_sha256,
+                    entry_signature=entry_sig,
+                    prev_chain_sha256=prev_anchor,
+                    aer1=signed.to_aer1() if self._include_aer1 else None,
+                    operation_key=clean_op,
+                    operation_input_sha256=operation_input_sha256 if clean_op else None,
+                    cached_rpc_result=cached_rpc_result if clean_op else None,
+                )
+                serialized = json.dumps(
+                    entry.model_dump(exclude_none=True),
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                )
+                with self.log_path.open("a", encoding="utf-8") as handle:
+                    handle.write(serialized + "\n")
+                    handle.flush()
+                    try:
+                        os.fsync(handle.fileno())
+                    except OSError as exc:
+                        if require_fsync:
+                            fsync_error = exc
+            except BaseException:
+                # Nothing durable was written for this entry: undo the in-memory state so the
+                # sequence on disk and in memory stay in step, and drop any partial line.
+                self._merkle.rollback_last()
+                self._seen_call_ids.discard(signed.call_id)
+                with contextlib.suppress(OSError):
+                    if self.log_path.exists() and self.log_path.stat().st_size > size_before:
+                        os.truncate(self.log_path, size_before)
+                raise
+            self._synced_lines += 1
             self._index_operation(entry)
             self._id_index[signed.call_id] = entry
             if isinstance(entry.aer1, Mapping) and isinstance(entry.aer1.get("id"), str):
                 self._id_index[str(entry.aer1["id"])] = entry
-            serialized = json.dumps(
-                entry.model_dump(exclude_none=True),
-                sort_keys=True,
-                separators=(",", ":"),
-                allow_nan=False,
-            )
-            with self.log_path.open("a", encoding="utf-8") as handle:
-                handle.write(serialized + "\n")
-                handle.flush()
-                if require_fsync:
-                    try:
-                        os.fsync(handle.fileno())
-                    except OSError:
-                        self._synced_lines += 1
-                        raise
-                else:
-                    with contextlib.suppress(OSError):
-                        os.fsync(handle.fileno())
-            self._synced_lines += 1
+            if fsync_error is not None:
+                # The line is in the log (and indexed); only its durability is unconfirmed.
+                raise fsync_error
             return entry
 
 

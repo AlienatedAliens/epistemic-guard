@@ -94,6 +94,14 @@ class MerkleReceiptLog:
         self._chain_hashes.append(chain_digest)
         return chain_digest
 
+    def rollback_last(self) -> None:
+        """Undo the most recent `append` (used when persisting that entry failed)."""
+        if not self._receipts:
+            raise MerkleTamperError("Nothing to roll back.")
+        self._receipts.pop()
+        self._leaf_hashes.pop()
+        self._chain_hashes.pop()
+
     def merkle_root(self) -> str:
         """Compute the RFC 6962 binary Merkle root over all recorded receipts."""
         if not self._leaf_hashes:

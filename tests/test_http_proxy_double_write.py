@@ -565,3 +565,131 @@ def test_replay_body_marker_present_only_on_replay(tmp_path: Path) -> None:
         assert "_meta" not in plain["result"]  # type: ignore[operator]
     finally:
         up.close()
+
+
+# ---- second review: N1, N2, N3 ------------------------------------------------------------
+
+
+def test_failed_intent_write_leaves_log_valid_and_restartable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from epistemic_guard.mcp_proxy import verify_receipt_log_file
+
+    up = _Upstream()
+    log = tmp_path / "r.jsonl"
+    try:
+        w = _writer(log)
+        proxy = McpStreamableHttpProxy(up.url, w)
+        assert _call(proxy, "K-before")[0] == 200
+        real_open = Path.open
+
+        def failing_open(self: Path, mode: str = "r", *a: object, **k: object) -> object:
+            if self == log and "a" in mode:
+                raise OSError("disk full")
+            return real_open(self, mode, *a, **k)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as m:
+            m.setattr(Path, "open", failing_open)
+            c, h, doc = _call(proxy, "K-nowrite", rid=2)
+        assert c == 503 and _ec(doc) == "operation_intent_not_durable"
+        assert up.effects == 1
+        # The same process keeps working, the log verifies, and a fresh writer opens it.
+        assert _call(proxy, "K-after", rid=3)[0] == 200
+        verified = verify_receipt_log_file(log, expected_pubkey_hex=w._pubkey_hex)
+        seqs = [json.loads(x)["seq"] for x in log.read_text(encoding="utf-8").splitlines() if x]
+        assert seqs == list(range(len(seqs))) == list(range(verified.entry_count))
+        again = McpStreamableHttpProxy(up.url, _writer(log))
+        assert _call(again, "K-nowrite", rid=4)[0] == 200  # nothing was left open for it
+    finally:
+        up.close()
+
+
+def test_resolve_executed_reads_as_success_to_supervisor_and_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from epistemic_guard import ReceiptSupervisor
+
+    up = _Upstream()
+    log = tmp_path / "r.jsonl"
+    try:
+        with monkeypatch.context() as m:
+            _crash_forward(m)
+            with pytest.raises(SystemExit):
+                _call(McpStreamableHttpProxy(up.url, _writer(log)), "K-ex", path="report.txt")
+        proxy = McpStreamableHttpProxy(up.url, _writer(log))
+        proxy.resolve_operation("K-ex", "executed")
+        _, hdrs, doc = _call(proxy, "K-ex", rid=3, path="report.txt")
+        assert hdrs["X-Epistemic-Guard-Replayed"] == "true"
+        assert doc["result"]["isError"] is False  # type: ignore[index]
+        code, rec = proxy.recover_operation("K-ex")
+        assert code == 200 and rec["status"] == "committed" and rec["ok"] is True
+        last = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
+        resolved = ToolReceipt.model_validate(last["receipt"])
+        assert resolved.tool == "write_file" and resolved.args == {"path": "report.txt"}
+        sup = ReceiptSupervisor(device="CPU", warn_on_missing=False)
+        good = sup.verify_narration("I wrote report.txt.", receipts=[resolved])
+        bad = sup.verify_narration("The write to report.txt failed.", receipts=[resolved])
+        assert good.is_valid is True
+        assert bad.is_valid is False
+    finally:
+        up.close()
+
+
+def test_in_flight_key_is_not_in_doubt_and_not_resolvable(tmp_path: Path) -> None:
+    up = _Upstream(delay_s=0.8)
+    try:
+        proxy = McpStreamableHttpProxy(up.url, _writer(tmp_path / "r.jsonl"))
+        t = threading.Thread(target=_call, args=(proxy, "K-fly"))
+        t.start()
+        time.sleep(0.3)
+        code, doc = proxy.recover_operation("K-fly")
+        assert code == 409 and doc["status"] == "in_flight"
+        with pytest.raises(ValueError, match="in flight"):
+            proxy.resolve_operation("K-fly", "executed")
+        t.join(timeout=10)
+        code2, doc2 = proxy.recover_operation("K-fly")
+        assert code2 == 200 and doc2["status"] == "committed"
+        assert up.effects == 1
+    finally:
+        up.close()
+
+
+def test_inflight_timeout_must_be_positive(tmp_path: Path) -> None:
+    for bad in (0, -1.0, float("nan")):
+        with pytest.raises(ValueError):
+            McpStreamableHttpProxy(
+                "http://127.0.0.1:1/mcp", _writer(tmp_path / "r.jsonl"), inflight_timeout_s=bad
+            )
+
+
+def test_same_key_different_args_while_in_flight_is_refused_not_forwarded(
+    tmp_path: Path,
+) -> None:
+    up = _Upstream(delay_s=0.5)
+    try:
+        proxy = McpStreamableHttpProxy(up.url, _writer(tmp_path / "r.jsonl"))
+        t = threading.Thread(target=_call, args=(proxy, "K-args"))
+        t.start()
+        time.sleep(0.15)
+        c, _, doc = _call(proxy, "K-args", rid=2, path="other.txt")
+        t.join(timeout=10)
+        assert c == 409 and doc["error"]["code"] == -32602  # type: ignore[index]
+        assert up.effects == 1
+    finally:
+        up.close()
+
+
+def test_two_writers_on_one_log_second_sees_open_intent(tmp_path: Path) -> None:
+    """Documented limit: sequential, not simultaneous, use of one log by two processes."""
+    up = _Upstream(delay_s=0.0)
+    log = tmp_path / "r.jsonl"
+    try:
+        first = McpStreamableHttpProxy(up.url, _writer(log))
+        up.status = 503
+        assert _call(first, "K-two")[0] == 502
+        second = McpStreamableHttpProxy(up.url, _writer(log))
+        c, _, doc = _call(second, "K-two", rid=2)
+        assert c == 409 and _ec(doc) == "operation_in_doubt"
+        assert up.effects == 1
+    finally:
+        up.close()
