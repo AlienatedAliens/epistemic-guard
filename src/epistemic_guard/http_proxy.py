@@ -869,7 +869,9 @@ class McpStreamableHttpProxy:
                                 error_code=OPERATION_INTENT_CODE,
                                 args={
                                     "intended_tool": tool_name,
-                                    **{f"arg:{k}": v for k, v in args_map.items()},
+                                    "intended_args_json": json.dumps(
+                                        args_map, sort_keys=True, separators=(",", ":")
+                                    ),
                                 },
                                 output=(
                                     f"Intent recorded before forwarding tools/call "

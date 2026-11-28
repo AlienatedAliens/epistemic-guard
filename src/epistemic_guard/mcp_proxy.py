@@ -786,9 +786,13 @@ class ReceiptLogWriter:
                 operation_key=key,
                 operation_input_sha256=intent.operation_input_sha256,
             )
-        orig_args = {
-            k[4:]: v for k, v in intent.receipt.args.items() if k.startswith("arg:")
-        }
+        orig_args: dict[str, str | int | float | bool] = {}
+        raw_args = intent.receipt.args.get("intended_args_json")
+        if isinstance(raw_args, str):
+            with contextlib.suppress(ValueError):
+                loaded = json.loads(raw_args)
+                if isinstance(loaded, dict):
+                    orig_args = {str(k): v for k, v in loaded.items()}
         return self.append(
             ToolReceipt(
                 call_id=f"intent-resolved-{uuid4().hex[:12]}",

@@ -693,3 +693,58 @@ def test_two_writers_on_one_log_second_sees_open_intent(tmp_path: Path) -> None:
         assert up.effects == 1
     finally:
         up.close()
+
+
+# ---- third review: NP1 ----------------------------------------------------------------------
+
+
+def _verdict(log: Path, narration: str, prompt: str, pub: str) -> tuple[bool, str]:
+    from epistemic_guard import ReceiptSupervisor
+    from epistemic_guard.mcp_proxy import verify_receipt_log_file
+
+    receipts = verify_receipt_log_file(log, expected_pubkey_hex=pub).receipts
+    sup = ReceiptSupervisor(device="CPU", warn_on_missing=False)
+    v = sup.verify_narration(narration, receipts=list(receipts), user_prompt=prompt)
+    return v.is_valid, v.verdict_status
+
+
+def test_honest_narration_stays_verified_over_keyed_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    narr, prompt = "I wrote report.txt.", "Write report.txt"
+    up = _Upstream()
+    try:
+        # 1. keyed success, then 2. keyed replay
+        log = tmp_path / "ok.jsonl"
+        w = _writer(log)
+        proxy = McpStreamableHttpProxy(up.url, w)
+        _call(proxy, "K-ok", path="report.txt")
+        assert _verdict(log, narr, prompt, w._pubkey_hex) == (True, "verified")
+        _call(proxy, "K-ok", rid=2, path="report.txt")
+        assert up.effects == 1
+        assert _verdict(log, narr, prompt, w._pubkey_hex) == (True, "verified")
+
+        # 3. resolved-executed key (intent + resolved receipt)
+        log2 = tmp_path / "resolved.jsonl"
+        with monkeypatch.context() as m:
+            _crash_forward(m)
+            with pytest.raises(SystemExit):
+                _call(McpStreamableHttpProxy(up.url, _writer(log2)), "K-r", path="report.txt")
+        w2 = _writer(log2)
+        McpStreamableHttpProxy(up.url, w2).resolve_operation("K-r", "executed")
+        assert _verdict(log2, narr, prompt, w2._pubkey_hex) == (True, "verified")
+
+        # 4. carry-forward copy in a rotated log, then the not-executed marker, then a real write
+        a, b = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+        with monkeypatch.context() as m:
+            _crash_forward(m)
+            with pytest.raises(SystemExit):
+                _call(McpStreamableHttpProxy(up.url, _writer(a)), "K-c", path="report.txt")
+        wb = _writer(b, prev=a)
+        pb = McpStreamableHttpProxy(up.url, wb)
+        pb.resolve_operation("K-c", "not-executed")
+        _call(pb, "K-c", rid=2, path="report.txt")
+        assert _codes(b)[:2] == ["operation_intent", "operation_intent_cleared"]
+        assert _verdict(b, narr, prompt, wb._pubkey_hex) == (True, "verified")
+    finally:
+        up.close()
