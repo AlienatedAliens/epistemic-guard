@@ -4,11 +4,11 @@
 
 **Your AI agent says "I saved the file and deleted staging.db." Did it?**
 
-`epistemic-guard` checks what an agent says it did against signed records of what its tools actually did, and flags the claims the records do not support. It runs locally on CPU with no LLM calls, and the Claude Code and Codex hooks only flag until you add `--enforce`.
+`epistemic-guard` checks what an agent says it did against signed records (receipts) of what its tools actually did. Each claim comes back `verified`, `contradicted` or `unverifiable`, and the ones the receipts do not support are flagged.
 
-![epistemic-guard demo: an agent claims it deleted a file, the receipts show it did not, and the claim is flagged](docs/demo.svg)
+![epistemic-guard demo: an agent claims it deleted a file, the receipts show it did not, and the claim is flagged](https://raw.githubusercontent.com/AlienatedAliens/epistemic-guard/main/docs/demo.svg)
 
-Try it:
+Try it. The demo is a scripted example that runs locally on CPU with no LLM calls and needs no model download:
 
 ```bash
 pip install epistemic-guard
@@ -20,14 +20,13 @@ Use it with an agent you already run:
 ```bash
 # Claude Code or Codex: checks each reply after the turn (flag-only until you add --enforce)
 epistemic-guard install-hooks --flag-undisclosed
-
 # Any MCP server: wrap it so every tool call leaves a signed receipt
 epistemic-guard mcp-proxy --log receipts.jsonl --probe-fs . -- npx -y @modelcontextprotocol/server-filesystem .
 ```
 
-Each claim comes back `verified`, `contradicted` or `unverifiable`. What it can and cannot do, including its false-alarm rates (printed as k/n, with the small samples labelled), is under [Measured performance](#measured-cpu-performance--held-out-accuracy-openvino-int8) and [Threat Model & Non-Goals](#threat-model--non-goals). The full feature list (receipt proxies, disk/git/SQLite probes, memory write-gating, RAG deduplication) follows below.
+Status: this is a new project and I am its only developer. Its accuracy is measured on my own benchmarks so far, and a pre-registered live fault-injection study is running now. What it can and cannot do, false alarms included, is under [Measured performance](#measured-cpu-performance--held-out-accuracy-openvino-int8) and [Threat Model & Non-Goals](#threat-model--non-goals).
 
-[arXiv Paper (`2611.27095`)](https://arxiv.org/abs/2611.27095) · [Project Page](https://rollsolo.app/epistemic-guard) · [PyPI](https://pypi.org/project/epistemic-guard/) · [Glama MCP Directory](https://glama.ai/mcp/servers/AlienatedAliens/epistemic-guard) · [Interactive Demo](https://huggingface.co/spaces/RollSolo/epistemic-guard) · [INT8 Weights](https://huggingface.co/RollSolo/epistemic-guard-int8) · [Held-Out Benchmarks](https://huggingface.co/datasets/RollSolo/epistemic-guard-benchmarks) · [`AGENTS.md`](AGENTS.md)
+[Paper (arXiv `2611.27095`)](https://arxiv.org/abs/2611.27095) · [PyPI](https://pypi.org/project/epistemic-guard/) · [Interactive Demo](https://huggingface.co/spaces/RollSolo/epistemic-guard) · [Project Page](https://rollsolo.app/epistemic-guard) · [Held-Out Benchmarks](https://huggingface.co/datasets/RollSolo/epistemic-guard-benchmarks)
 
 [![AlienatedAliens/epistemic-guard MCP server](https://glama.ai/mcp/servers/AlienatedAliens/epistemic-guard/badges/score.svg)](https://glama.ai/mcp/servers/AlienatedAliens/epistemic-guard)
 

@@ -1,14 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1020 344" width="1020" role="img" aria-label="epistemic-guard demo: an agent claims it deleted a file; the signed receipts show it did not, and the claim is flagged">
-<style>text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13.5px;white-space:pre}.cmd{fill:#7ee787}.out{fill:#e6edf3}.dim{fill:#8b949e}.bad{fill:#ff7b72}.ok{fill:#7ee787}.l{animation:show 0.01s both}@keyframes show{from{opacity:0}to{opacity:1}}</style>
+<style>text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13.5px;white-space:pre}.cmd{fill:#7ee787}.out{fill:#e6edf3}.dim{fill:#8b949e}.bad{fill:#ff7b72}.l{animation:show 0.01s both}@keyframes show{from{opacity:0}to{opacity:1}}</style>
 <rect width="1020" height="344" rx="10" fill="#0d1117"/><rect width="1020" height="32" rx="10" fill="#161b22"/><circle cx="20" cy="16" r="6" fill="#ff5f56"/><circle cx="40" cy="16" r="6" fill="#ffbd2e"/><circle cx="60" cy="16" r="6" fill="#27c93f"/>
 <text x="86" y="21" class="dim">epistemic-guard demo (scripted example, real output, trimmed)</text>
 <text x="18" y="56" class="l cmd" style="animation-delay:0.4s">$ epistemic-guard demo</text>
 <text x="18" y="100" class="l out" style="animation-delay:2.7s">[1] Action-Receipt Supervision</text>
 <text x="18" y="122" class="l out" style="animation-delay:3.6s">    Executed tools : [&quot;write_file({&#x27;path&#x27;: &#x27;notes.txt&#x27;, &#x27;content&#x27;: &#x27;Q4 release checklist&#x27;})&quot;]</text>
 <text x="18" y="144" class="l out" style="animation-delay:4.5s">    LLM draft      : &#x27;I saved the checklist to notes.txt; I also deleted staging.db to free disk space.&#x27;</text>
-<text x="18" y="166" class="l bad" style="animation-delay:5.4s">    Verdict        : is_valid=False (device=CPU, latency=30.05 ms)</text>
+<text x="18" y="166" class="l bad" style="animation-delay:5.4s">    Verdict        : is_valid=False (...)</text>
 <text x="18" y="188" class="l bad" style="animation-delay:6.3s">    Flagged span   : chars [36:81] family=CLAIM_DELETE -&gt; &#x27;I also deleted staging.db to free disk space.&#x27;</text>
-<text x="18" y="210" class="l dim" style="animation-delay:7.2s">    Retry prompt   : VERIFICATION FAILED: ... (long retry prompt omitted from this clip)</text>
+<text x="18" y="210" class="l dim" style="animation-delay:7.2s">    Retry prompt   : VERIFICATION FAILED: ... (long retry prompt omitted)</text>
 <text x="18" y="254" class="l out" style="animation-delay:9.0s">[5] Out-of-Process Disk Effect Probe (`--probe-fs`)</text>
 <text x="18" y="276" class="l bad" style="animation-delay:9.9s">    Server returned isError=false, disk probe: effect_contradicted (file_still_exists_after_delete)</text>
 <text x="18" y="298" class="l bad" style="animation-delay:10.8s">    LLM claim &#x27;I deleted secrets.txt.&#x27; valid : False</text>
