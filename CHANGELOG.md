@@ -6,8 +6,11 @@ This file starts at 0.6.7. Earlier releases are described by their git tags and 
 
 HTTP proxy, filesystem-probe and observability changes. The only change in `supervision.py` is a 5-line
 clean-up of the token normalisation used by the opt-in `flag_tainted_call_args` check (default off; see
-"Fixed (opt-in taint check)"). The claim classifier and the default verdict logic are not modified, but the
-receipts they read can differ in the cases listed under Changed. No new performance or accuracy figures; the
+"Fixed (opt-in taint check)"). The claim classifier and the default verdict logic are not modified. The receipts they
+read differ from 0.6.8 in the cases listed under Changed: a keyed HTTP retry can now be refused as in doubt,
+keyed forwards add `operation_intent` entries to the log, a 2xx with no JSON-RPC response and an unreadable
+filesystem stat now produce different receipts. Honest narrations over a keyed call's log stay `verified` in
+the tests added here (real supervisor); that is a functional check, not a measured rate. No new performance or accuracy figures; the
 tests added here are functional tests, not measurements.
 
 ### Changed (on by default; read this before upgrading)
@@ -47,9 +50,13 @@ tests added here are functional tests, not measurements.
   above. It is a signed log entry written before the forward. If the intent cannot be written, or its `fsync`
   fails, the call is not forwarded: HTTP 503, code -32005, `operation_intent_not_durable`. (Other receipt
   writes still ignore `fsync` errors, as before.) A failed log write now rolls the writer back: the
-  in-memory chain, the sequence numbers and any partial line are undone, so the log stays valid for
-  `verify-log` and the same process can keep appending. If only the `fsync` fails, the entry is in the log,
-  so the proxy closes the intent again.
+  in-memory chain and sequence numbers are undone and the file is truncated back to its previous length
+  (best effort). Tested: a failed write leaves a log that `verify-log` accepts and the same process keeps
+  appending. If the truncate itself fails, a torn line may remain; the writer then refuses every further
+  append, and the next lookup over that log raises, so nothing more is forwarded until the log is
+  inspected and the proxy restarted. Not guaranteed: durability of any entry beyond what `fsync` reports, or
+  recovery of a torn log without operator action. If only the `fsync` fails, the entry is in the log, so
+  the proxy closes the intent again.
 - **Operator resolution.** `GET /receipts/<key>` for a key with an open intent now returns HTTP 409 with
   `"status": "in_doubt"` instead of 404 `not_found`, so a client does not retry under a new key. To close
   a key, establish what happened upstream and run
@@ -60,7 +67,8 @@ tests added here are functional tests, not measurements.
   and later retries replay it as a non-error result. Run it against the head (active) log, not a rotated
   one, and stop the proxy first or accept that two processes write the same log. Inside a running proxy
   `resolve_operation` refuses a key that is in flight; `GET /receipts/<key>` reports it as `in_flight`
-  (HTTP 409) rather than `in_doubt`. The intent entry now also records the call's arguments (as `arg:<name>`).
+  (HTTP 409) rather than `in_doubt`. The intent entry now also records the call's arguments, as a single JSON string field
+  (`intended_args_json`), so that `resolve-intent executed` can rebuild the receipt.
 - **Log rotation.** Open intents are re-written into a new log opened with `--prev-log`, so they survive
   any number of rotations.
 - New response header `X-Epistemic-Guard-Idempotency` (`hit`, `miss`, `conflict`) on the tools/call responses
@@ -80,11 +88,12 @@ tests added here are functional tests, not measurements.
   (repeatable) are written into the wrapped `mcp-proxy` arguments next to `--probe-fs`. Validation matches
   `mcp-proxy`: an eventual root needs `--probe-fs` and a non-empty directory. A negative or non-finite settle
   time is refused; a value above the 5 s cap is forwarded and capped by the proxy.
-- **Replay marker in the response body (HTTP proxy).** A replayed `tools/call` result now carries
+- **Replay marker in the response body (HTTP proxy), opt-in, default off.** With `--replay-marker` (library:
+  `replay_marker=True`) a replayed `tools/call` result carries
   `result._meta.epistemic_guard = {"replayed": true, "receipt_id": <original call id>}`, so a client or model
-  can tell a replay from a fresh write without reading headers. Existing result fields are unchanged and a
-  fresh result does not carry it. A replayed JSON-RPC `error` has no `result`; it is marked by the headers
-  only.
+  can tell a replay from a fresh write without reading headers. Other result fields are unchanged and a
+  fresh result does not carry it. Without the flag the replayed body is identical to 0.6.8 (the A1 test
+  asserts strict equality). A replayed JSON-RPC `error` has no `result`; it is marked by the headers only.
 - **OpenTelemetry attributes.** `receipt_to_otel_attributes` and `attach_otel_evidence` now emit
   `gen_ai.operation.name` = `execute_tool`, `gen_ai.tool.name` and `epistemic_guard.idempotency.status`
   (`hit`, `miss`, `conflict`, `none`; pass `idempotency_status=`), alongside every existing attribute.
@@ -105,7 +114,7 @@ tests added here are functional tests, not measurements.
   `operation_in_doubt`, which is untrue for a moment.
 - A key closed by the empty-2xx path is recorded as an indeterminate failure receipt; `resolve-intent` only
   resolves open intents, so there is no operator command for it yet.
-- The replay marker is merged into any `_meta` the upstream result already had; an upstream
+- With `--replay-marker`, the marker is merged into any `_meta` the upstream result already had; an upstream
   `_meta.epistemic_guard` would be overwritten on replay.
 - JSON-RPC batch bodies are neither guarded nor deduplicated, as before.
 - Do not point a 0.6.8 (or older) proxy at a 0.6.9 log. It would read the `operation_intent` entry as the
