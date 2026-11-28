@@ -4,7 +4,34 @@ This file starts at 0.6.7. Earlier releases are described by their git tags and 
 
 ## 0.6.9 (unreleased, do not publish before 11 Dec 2026)
 
+Wire-layer and observability changes only. Nothing here changes what the guard concludes about a claim, and
+the supervision verdict logic, claim classifier and taint matcher are untouched. No new performance or
+accuracy figures.
+
+### Fixed (HTTP proxy, `http_proxy.py`)
+- **In-flight race.** Two requests with the same operation key arriving while the first was still upstream
+  were both forwarded. A per-key lock now makes the second wait, then replay the recorded result (or see the
+  in-doubt state below). Different keys stay concurrent. The guard is per process; it does not coordinate two
+  proxy processes that share one log.
+- **Crash window.** The receipt used to be written only after the upstream answered, so a proxy that died
+  after the server committed left nothing for a retry to find. An `operation_intent` record (signed, fsynced
+  through `ReceiptLogWriter`) is now appended before a keyed `tools/call` is forwarded. A retry of a key
+  whose intent has no completion is not forwarded: it gets HTTP 409, JSON-RPC code -32003, `error_code`
+  `operation_in_doubt`, and an indeterminate receipt (`executed=True`, `ok=False`) is recorded. An upstream
+  HTTP status below 500 writes an `operation_intent_cleared` marker, since the call did not execute, so a
+  retry is forwarded. A dropped upstream transport leaves the intent open (that outcome is unknown).
+  Behaviour change to be aware of: a retry after a dropped transport used to be forwarded again and now
+  returns `operation_in_doubt`. The proxy cannot tell whether the upstream applied the call; resolving it is
+  the operator's job. Existing replay, the 409 / -32602 parameter-mismatch refusal and `GET /receipts/<key>`
+  are unchanged (an in-doubt key still returns 404 there).
+- Intent records appear in the log as receipts with tool `operation_intent`.
+- New response header `X-Epistemic-Guard-Idempotency` (`hit`, `miss`, `conflict`, `none`) on `tools/call`.
+
 ### Added
+- **OpenTelemetry attributes.** `receipt_to_otel_attributes` and `attach_otel_evidence` now emit
+  `gen_ai.operation.name` = `execute_tool`, `gen_ai.tool.name` and `epistemic_guard.idempotency.status`
+  (`hit`, `miss`, `conflict`, `none`; pass `idempotency_status=`), alongside every existing attribute.
+  OpenTelemetry stays optional; the SDK-backed test skips when it is not installed.
 - **Filesystem probes can tolerate lagging storage (opt-in).** `mcp-proxy --probe-settle-s N` re-checks a
   probe miss for at most N seconds (capped at 5; default 0, which changes nothing) and records `rechecks`
   and `settled` in the signed observation. `--probe-eventual-root DIR` (repeatable) declares a directory
