@@ -2,7 +2,7 @@
 
 This file starts at 0.6.7. Earlier releases are described by their git tags and GitHub release notes.
 
-## 0.6.9 (unreleased, do not publish before 11 Dec 2026)
+## 0.6.9 (unreleased)
 
 Wire-layer and observability changes only. Nothing here changes what the guard concludes about a claim, and
 the supervision verdict logic, claim classifier and taint matcher are untouched. No new performance or
