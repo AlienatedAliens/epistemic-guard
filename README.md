@@ -2,8 +2,30 @@
 
 <!-- mcp-name: io.github.AlienatedAliens/epistemic-guard -->
 
-**Check what an AI agent claims it did against cryptographically signed receipts of what actually happened.**  
-`epistemic-guard` wraps any MCP server (`mcp-proxy` / `mcp-http-proxy`) or Claude Code / Codex session (`hook`) to emit Ed25519 + RFC 6962 Merkle tool receipts, optionally verifies local side effects out-of-band (`--probe-fs`, `--probe-git`, `--probe-sqlite`), and checks post-turn replies locally on CPU (`~8-11 ms`, `0 MiB` VRAM, zero LLM API fees, MIT License) with three-state verdicts (`verified`, `contradicted`, `unverifiable`). Optional modules add Ed25519 SQLite memory write-gating and RAG source deduplication.
+**Your AI agent says "I saved the file and deleted staging.db." Did it?**
+
+`epistemic-guard` checks what an agent says it did against signed records of what its tools actually did, and flags the claims the records do not support. It runs locally on CPU with no LLM calls, and the Claude Code and Codex hooks only flag until you add `--enforce`.
+
+![epistemic-guard demo: an agent claims it deleted a file, the receipts show it did not, and the claim is flagged](docs/demo.svg)
+
+Try it:
+
+```bash
+pip install epistemic-guard
+epistemic-guard demo
+```
+
+Use it with an agent you already run:
+
+```bash
+# Claude Code or Codex: checks each reply after the turn (flag-only until you add --enforce)
+epistemic-guard install-hooks --flag-undisclosed
+
+# Any MCP server: wrap it so every tool call leaves a signed receipt
+epistemic-guard mcp-proxy --log receipts.jsonl --probe-fs . -- npx -y @modelcontextprotocol/server-filesystem .
+```
+
+Each claim comes back `verified`, `contradicted` or `unverifiable`. What it can and cannot do, including its false-alarm rates (printed as k/n, with the small samples labelled), is under [Measured performance](#measured-cpu-performance--held-out-accuracy-openvino-int8) and [Threat Model & Non-Goals](#threat-model--non-goals). The full feature list (receipt proxies, disk/git/SQLite probes, memory write-gating, RAG deduplication) follows below.
 
 [arXiv Paper (`2611.27095`)](https://arxiv.org/abs/2611.27095) · [Project Page](https://rollsolo.app/epistemic-guard) · [PyPI](https://pypi.org/project/epistemic-guard/) · [Glama MCP Directory](https://glama.ai/mcp/servers/AlienatedAliens/epistemic-guard) · [Interactive Demo](https://huggingface.co/spaces/RollSolo/epistemic-guard) · [INT8 Weights](https://huggingface.co/RollSolo/epistemic-guard-int8) · [Held-Out Benchmarks](https://huggingface.co/datasets/RollSolo/epistemic-guard-benchmarks) · [`AGENTS.md`](AGENTS.md)
 
