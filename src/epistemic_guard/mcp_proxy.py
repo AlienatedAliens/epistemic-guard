@@ -55,6 +55,8 @@ _SCRUBBED_EXACT_ENV_KEYS: Final[frozenset[str]] = frozenset(
     {_ENV_SIGNING_KEY_HEX, _ENV_MASTER_KEY}
 )
 _GENESIS_CHAIN_HEX: Final[str] = "0" * 64
+OPERATION_INTENT_CODE: Final[str] = "operation_intent"
+OPERATION_INTENT_CLEARED_CODE: Final[str] = "operation_intent_cleared"
 
 
 def _scrub_child_env(env: Mapping[str, str]) -> dict[str, str]:
@@ -663,6 +665,7 @@ class ReceiptLogWriter:
         )
         self._seen_call_ids: set[str] = set()
         self._op_index: dict[str, ReceiptLogEntry] = {}
+        self._open_intents: dict[str, ReceiptLogEntry] = {}
         self._id_index: dict[str, ReceiptLogEntry] = {}
         self._synced_lines = 0
 
@@ -679,8 +682,7 @@ class ReceiptLogWriter:
                     prev_entry.aer1.get("id"), str
                 ):
                     self._id_index[str(prev_entry.aer1["id"])] = prev_entry
-                if prev_entry.operation_key and prev_entry.operation_key not in self._op_index:
-                    self._op_index[prev_entry.operation_key] = prev_entry
+                self._index_operation(prev_entry)
 
         with _exclusive_log_lock(self.log_path):
             if truncate and self.log_path.exists():
@@ -781,9 +783,42 @@ class ReceiptLogWriter:
             self._id_index[entry.receipt.call_id] = entry
             if isinstance(entry.aer1, Mapping) and isinstance(entry.aer1.get("id"), str):
                 self._id_index[str(entry.aer1["id"])] = entry
-            if entry.operation_key and entry.operation_key not in self._op_index:
-                self._op_index[entry.operation_key] = entry
+            self._index_operation(entry)
         self._synced_lines = len(raw_lines)
+
+    def _index_operation(self, entry: ReceiptLogEntry) -> None:
+        """Update the operation-key indexes for one entry (caller holds the writer lock).
+
+        Intent records (`operation_intent`) mark a keyed call that was about to be forwarded;
+        a later committed entry for the same key, or an `operation_intent_cleared` marker,
+        closes the intent. An intent that is still open is an in-doubt operation.
+        """
+        key = entry.operation_key
+        if not key:
+            return
+        code = entry.receipt.error_code
+        if code == OPERATION_INTENT_CODE:
+            if key not in self._op_index:
+                self._open_intents.setdefault(key, entry)
+            return
+        if code == OPERATION_INTENT_CLEARED_CODE:
+            self._open_intents.pop(key, None)
+            return
+        if key not in self._op_index:
+            self._op_index[key] = entry
+        self._open_intents.pop(key, None)
+
+    def lookup_open_intent(self, operation_key: str) -> ReceiptLogEntry | None:
+        """Return the intent record for a key that was started but never completed (or None)."""
+        key = operation_key.strip()
+        if not key:
+            return None
+        with self._lock, _exclusive_log_lock(self.log_path):
+            if self.log_path.exists() and self.log_path.stat().st_size > 0:
+                self._sync_from_disk_locked()
+            if key in self._op_index:
+                return None
+            return self._open_intents.get(key)
 
     def lookup_operation(self, operation_key: str) -> ReceiptLogEntry | None:
         """Look up a committed operation entry by durable `operation_key` (syncing disk first)."""
@@ -879,8 +914,7 @@ class ReceiptLogWriter:
                 operation_input_sha256=operation_input_sha256 if clean_op else None,
                 cached_rpc_result=cached_rpc_result if clean_op else None,
             )
-            if clean_op and clean_op not in self._op_index:
-                self._op_index[clean_op] = entry
+            self._index_operation(entry)
             self._id_index[signed.call_id] = entry
             if isinstance(entry.aer1, Mapping) and isinstance(entry.aer1.get("id"), str):
                 self._id_index[str(entry.aer1["id"])] = entry

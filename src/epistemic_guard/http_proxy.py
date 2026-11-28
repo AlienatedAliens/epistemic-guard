@@ -1,5 +1,25 @@
 """Streamable HTTP / SSE MCP reverse proxy with Ed25519 Merkle receipts, `tools/list` rug-pull
 pinning, and durable Lost-Response Contract (`A1`–`A5`) idempotent operation recovery.
+
+Double-write protection for keyed `tools/call` requests (0.6.9, unreleased):
+
+* In-flight guard. The server is threaded. A per-operation-key lock makes a second request with
+  the same key wait for the first to finish, then take the normal path: replay the recorded
+  result, or (if the first ended without a committed result) see the open intent below. Requests
+  with different keys stay fully concurrent. The guard is per process; two proxy processes
+  sharing one log are not coordinated by it.
+* Intent record. Before a keyed `tools/call` is forwarded, an `operation_intent` receipt carrying
+  the key and the input commitment is appended and fsynced through `ReceiptLogWriter`. A
+  committed receipt for the key, or an `operation_intent_cleared` marker (written when the
+  upstream rejected the call before executing it, HTTP status below 500), closes the intent. If
+  the proxy dies, or the upstream transport fails, after forwarding and before a result is
+  recorded, the intent stays open. A retry with the same key and same input is then NOT
+  forwarded: it gets HTTP 409 with JSON-RPC error code -32003, `error_code`
+  `operation_in_doubt`, and an indeterminate (`executed=True`, `ok=False`) receipt is recorded.
+  The proxy cannot tell whether the upstream applied the call; resolving it is for the operator.
+  A retry with different parameters still gets the existing 409 / -32602 mismatch refusal.
+  `GET /receipts/<key>` is unchanged (an in-doubt key still returns 404 there).
+* Intent receipts use tool `operation_intent` so they do not read as a call to the real tool.
 """
 
 from __future__ import annotations
@@ -12,7 +32,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any, Final
 from uuid import uuid4
@@ -20,6 +40,8 @@ from uuid import uuid4
 from epistemic_guard.exceptions import ToolPinMismatchError
 from epistemic_guard.mcp_proxy import (
     _PRE_EXEC_JSONRPC_CODES,
+    OPERATION_INTENT_CLEARED_CODE,
+    OPERATION_INTENT_CODE,
     ReceiptLogWriter,
     _classify_mcp_result,
     _coerce_scalar,
@@ -142,6 +164,7 @@ class McpStreamableHttpProxy:
         self.timeout_s = timeout_s
         self._lock = threading.Lock()
         self._call_seq = 0
+        self._key_locks: dict[str, list[Any]] = {}
         self._rugpull_seq = 0
         self._pin_file = Path(pin_file) if pin_file is not None else None
         self._tool_pins: dict[str, str] = (
@@ -331,6 +354,147 @@ class McpStreamableHttpProxy:
             evidence_tier="attempted" if is_validation else "server_reported",
         )
 
+    def _conflict_response(
+        self,
+        op_key: str,
+        tool_name: str,
+        args_map: dict[str, str | int | float | bool],
+        tool_def_sha: str,
+        rpc_id: object,
+    ) -> tuple[int, dict[str, str], bytes]:
+        conflict_cid = self._next_call_id("http-conflict")
+        self.writer.append(
+            ToolReceipt(
+                call_id=conflict_cid,
+                tool=tool_name,
+                ok=False,
+                executed=False,
+                error_code="idempotency_parameter_mismatch",
+                args=args_map,
+                output=(
+                    f"Operation key {op_key!r} already bound to a different "
+                    "tool/argument commitment."
+                ),
+                tool_definition_sha256=tool_def_sha,
+                endpoint_id=self.upstream_url,
+            )
+        )
+        conflict_rpc = {
+            "jsonrpc": "2.0",
+            "id": rpc_id,
+            "error": {
+                "code": -32602,
+                "message": (
+                    f"Idempotency binding mismatch for operation_key={op_key!r}: "
+                    "parameters differ from original committed request."
+                ),
+                "data": {
+                    "error_code": "idempotency_parameter_mismatch",
+                    "operation_key": op_key,
+                },
+            },
+        }
+        return (
+            409,
+            {
+                "Content-Type": "application/json",
+                "X-Epistemic-Guard-Outcome": "conflict_parameter_mismatch",
+                "X-Epistemic-Guard-Idempotency": "conflict",
+            },
+            json.dumps(conflict_rpc, separators=(",", ":")).encode("utf-8"),
+        )
+
+    def _in_doubt_response(
+        self,
+        op_key: str,
+        tool_name: str,
+        args_map: dict[str, str | int | float | bool],
+        tool_def_sha: str,
+        rpc_id: object,
+    ) -> tuple[int, dict[str, str], bytes]:
+        """Retry of a key whose forward started but never recorded an outcome: do not execute."""
+        self.writer.append(
+            ToolReceipt(
+                call_id=self._next_call_id("http-in-doubt"),
+                tool=tool_name,
+                ok=False,
+                executed=True,
+                error_code="operation_in_doubt",
+                args=args_map,
+                output=(
+                    f"Operation key {op_key!r} was forwarded earlier but no outcome was recorded; "
+                    "not re-executed. Whether the upstream applied it is unknown."
+                ),
+                tool_definition_sha256=tool_def_sha,
+                endpoint_id=self.upstream_url,
+            )
+        )
+        in_doubt_rpc = {
+            "jsonrpc": "2.0",
+            "id": rpc_id,
+            "error": {
+                "code": -32003,
+                "message": (
+                    f"Operation in doubt for operation_key={op_key!r}: an earlier call was "
+                    "forwarded and its outcome was never recorded. Not re-executed."
+                ),
+                "data": {"error_code": "operation_in_doubt", "operation_key": op_key},
+            },
+        }
+        return (
+            409,
+            {
+                "Content-Type": "application/json",
+                "X-Epistemic-Guard-Outcome": "operation_in_doubt",
+                "X-Epistemic-Guard-Idempotency": "miss",
+            },
+            json.dumps(in_doubt_rpc, separators=(",", ":")).encode("utf-8"),
+        )
+
+    def _clear_intent(
+        self,
+        op_key: str | None,
+        input_sha: str | None,
+        tool_name: str,
+    ) -> None:
+        if op_key is None:
+            return
+        self.writer.append(
+            ToolReceipt(
+                call_id=self._next_call_id("http-intent-cleared"),
+                tool="operation_intent",
+                ok=False,
+                executed=False,
+                error_code=OPERATION_INTENT_CLEARED_CODE,
+                args={"intended_tool": tool_name},
+                output=f"Upstream rejected operation_key={op_key!r} before executing it.",
+                endpoint_id=self.upstream_url,
+            ),
+            operation_key=op_key,
+            operation_input_sha256=input_sha,
+        )
+
+    @contextlib.contextmanager
+    def _operation_guard(self, op_key: str | None) -> Iterator[None]:
+        """Serialise requests that share one operation key; other keys do not contend."""
+        if op_key is None:
+            yield
+            return
+        with self._lock:
+            slot = self._key_locks.get(op_key)
+            if slot is None:
+                slot = [threading.Lock(), 0]
+                self._key_locks[op_key] = slot
+            slot[1] += 1
+        try:
+            with slot[0]:
+                yield
+        finally:
+            with self._lock:
+                slot[1] -= 1
+                if slot[1] == 0:
+                    self._key_locks.pop(op_key, None)
+
     def handle_post(
         self,
         raw_body: bytes,
@@ -338,6 +502,20 @@ class McpStreamableHttpProxy:
     ) -> tuple[int, dict[str, str], bytes]:
         """Forward or idempotently resolve a JSON-RPC 2.0 `POST` payload."""
         hdrs = dict(headers or {})
+        guard_key: str | None = None
+        with contextlib.suppress(Exception):
+            pre = json.loads(raw_body.decode("utf-8"))
+            if isinstance(pre, Mapping) and pre.get("method") == "tools/call":
+                guard_key = _extract_operation_key(pre, hdrs)
+        with self._operation_guard(guard_key):
+            return self._handle_post_impl(raw_body, hdrs)
+
+    def _handle_post_impl(
+        self,
+        raw_body: bytes,
+        hdrs: dict[str, str],
+    ) -> tuple[int, dict[str, str], bytes]:
+        idem_status = "none"
         try:
             parsed_req = json.loads(raw_body.decode("utf-8"))
         except Exception as exc:
@@ -425,45 +603,8 @@ class McpStreamableHttpProxy:
                 if prior is not None:
                     # A2: Mismatched tool/parameter retry under existing operation key -> 409
                     if prior.operation_input_sha256 != input_sha:
-                        conflict_cid = self._next_call_id("http-conflict")
-                        self.writer.append(
-                            ToolReceipt(
-                                call_id=conflict_cid,
-                                tool=tool_name,
-                                ok=False,
-                                executed=False,
-                                error_code="idempotency_parameter_mismatch",
-                                args=args_map,
-                                output=(
-                                    f"Operation key {op_key!r} already bound to a different "
-                                    "tool/argument commitment."
-                                ),
-                                tool_definition_sha256=tool_def_sha,
-                                endpoint_id=self.upstream_url,
-                            )
-                        )
-                        conflict_rpc = {
-                            "jsonrpc": "2.0",
-                            "id": rpc_id,
-                            "error": {
-                                "code": -32602,
-                                "message": (
-                                    f"Idempotency binding mismatch for operation_key={op_key!r}: "
-                                    "parameters differ from original committed request."
-                                ),
-                                "data": {
-                                    "error_code": "idempotency_parameter_mismatch",
-                                    "operation_key": op_key,
-                                },
-                            },
-                        }
-                        return (
-                            409,
-                            {
-                                "Content-Type": "application/json",
-                                "X-Epistemic-Guard-Outcome": "conflict_parameter_mismatch",
-                            },
-                            json.dumps(conflict_rpc, separators=(",", ":")).encode("utf-8"),
+                        return self._conflict_response(
+                            op_key, tool_name, args_map, tool_def_sha, rpc_id
                         )
 
                     # A1 & A4: Identical retry -> replay committed outcome with 0 new executions
@@ -488,11 +629,41 @@ class McpStreamableHttpProxy:
                         {
                             "Content-Type": "application/json",
                             "X-Epistemic-Guard-Replayed": "true",
+                            "X-Epistemic-Guard-Idempotency": "hit",
                             "X-Epistemic-Guard-Receipt-Id": prior.receipt.call_id,
                             "X-Epistemic-Guard-Output-Sha256": prior.receipt.output_sha256,
                             "X-Epistemic-Guard-Aer1-Output-Hash": str(aer1_doc["output_hash"]),
                         },
                         json.dumps(replayed_rpc, separators=(",", ":")).encode("utf-8"),
+                    )
+
+                else:
+                    idem_status = "miss"
+                    open_intent = self.writer.lookup_open_intent(op_key)
+                    if open_intent is not None:
+                        if open_intent.operation_input_sha256 != input_sha:
+                            return self._conflict_response(
+                                op_key, tool_name, args_map, tool_def_sha, rpc_id
+                            )
+                        return self._in_doubt_response(
+                            op_key, tool_name, args_map, tool_def_sha, rpc_id
+                        )
+                    self.writer.append(
+                        ToolReceipt(
+                            call_id=self._next_call_id("http-intent"),
+                            tool="operation_intent",
+                            ok=False,
+                            executed=False,
+                            error_code=OPERATION_INTENT_CODE,
+                            args={"intended_tool": tool_name},
+                            output=(
+                                f"Intent recorded before forwarding tools/call '{tool_name}' "
+                                f"under operation_key={op_key!r}."
+                            ),
+                            endpoint_id=self.upstream_url,
+                        ),
+                        operation_key=op_key,
+                        operation_input_sha256=input_sha,
                     )
 
         fwd_headers = {
@@ -532,6 +703,8 @@ class McpStreamableHttpProxy:
                         endpoint_id=self.upstream_url,
                     )
                 )
+                if int(exc.code) < 500:
+                    self._clear_intent(op_key, input_sha, tool_name)
             rpc_err = {
                 "jsonrpc": "2.0",
                 "id": rpc_id,
@@ -579,6 +752,8 @@ class McpStreamableHttpProxy:
             )
 
         out_headers: dict[str, str] = {"Content-Type": content_type}
+        if is_single_map and method == "tools/call":
+            out_headers["X-Epistemic-Guard-Idempotency"] = idem_status
         if mcp_sess_hdr:
             out_headers["Mcp-Session-Id"] = mcp_sess_hdr
 
