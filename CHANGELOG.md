@@ -2,7 +2,7 @@
 
 This file starts at 0.6.7. Earlier releases are described by their git tags and GitHub release notes.
 
-## 0.6.9 (unreleased)
+## 0.6.9 (2026-11-29)
 
 HTTP proxy, filesystem-probe and observability changes. The only change in `supervision.py` is a 5-line
 clean-up of the token normalisation used by the opt-in `flag_tainted_call_args` check (default off; see
@@ -66,7 +66,7 @@ tests added here are functional tests, not measurements.
   in-memory chain and sequence numbers are undone and the file is truncated back to its previous length
   (best effort). Tested: a failed write leaves a log that `verify-log` accepts and the same process keeps
   appending. If the truncate itself fails, a torn line may remain; the writer then refuses every further
-  append, and this proxy refuses every further `tools/call`, keyed or unkeyed, with HTTP 503
+  append, and this proxy refuses every further single-request `tools/call` (a call inside a JSON-RPC batch is still forwarded), keyed or unkeyed, with HTTP 503
   `receipt_log_closed` before forwarding anything, until the log is inspected and the proxy restarted.
   Tested for one torn write; other failure modes may behave differently. Not guaranteed: durability of any entry beyond what `fsync` reports, or
   recovery of a torn log without operator action. If only the `fsync` fails, the entry is in the log, so
