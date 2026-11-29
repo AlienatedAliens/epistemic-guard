@@ -70,10 +70,13 @@ epistemic-guard install-hooks --flag-undisclosed
 
 ---
 
-## Recent releases (0.6.8 to 0.7.0)
+## Recent releases (0.6.8 to 0.7.3)
 
 These are functional changes. None comes with a new accuracy or false-alarm figure, and the pre-registered study measures 0.6.8 (commit `79fd6ed`), not the later versions. The full notes, including what changed by default, are in [CHANGELOG.md](CHANGELOG.md).
 
+- **0.7.3:** a long unbroken token in a receipt (a base64 blob, a minified line) no longer makes verification quadratic (200 KB went from about 40 to 50 s to 0.01 s on my machine, verdicts byte-identical to 0.7.2 on the 1,458-case adversarial set), and opening a new log from several workers at once no longer fails with `PermissionError` on Windows. Known limit: a long unbroken token in the model's own narration is still slow (a 50 KB hyphenated token took 60 s), and the MCP `verify_narration` tool has no length cap.
+- **0.7.2:** adds an opt-in `--volatile-arg` for the proxy retry comparison, for fields such as a timestamp or nonce. Do not open a log written with it under 0.7.1 or older.
+- **0.7.1:** log rotation carries the keys of completed operations, and an interrupted start-up cannot lose keys.
 - **0.7.0:** records which receipts backed each supported claim and the weakest evidence behind it (a per-claim tier), and adds an optional declared independence basis. Default verdicts are unchanged from 0.6.9 (35 golden cases). Read the downgrade hazard first: a log that carries a declared basis is rejected as tampered by 0.6.9 and earlier.
 - **0.6.9:** the HTTP proxy refuses a keyed retry as "in doubt" (HTTP 409, JSON-RPC `-32003`) when the first attempt has no recorded outcome, and adds a per-key in-flight guard, an opt-in probe settle window, an opt-in replay marker and OpenTelemetry attributes.
 - **0.6.8:** tool results that read as unknown or uncertain are classified by value, and more claim wordings are caught by the deterministic rules when the INT8 models are absent.
