@@ -30,6 +30,8 @@ Status: this is a new project and I am its only developer. Its accuracy is measu
 
 [![AlienatedAliens/epistemic-guard MCP server](https://glama.ai/mcp/servers/AlienatedAliens/epistemic-guard/badges/score.svg)](https://glama.ai/mcp/servers/AlienatedAliens/epistemic-guard)
 
+If this is useful to you, a star on the repo helps other people find it.
+
 ---
 
 ## Quick Start (One Command)
