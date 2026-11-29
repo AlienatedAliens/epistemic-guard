@@ -56,35 +56,56 @@ classifier, the taint matcher or the CLI. No performance or accuracy figures; th
   part reads `untiered`.
 - **Sources.** Receipts with the same endpoint (compared trimmed, case-folded, without a trailing slash) are
   one source; all receipts with no `endpoint_id` together are one "unknown" source. `independent_sources` is
-  the number of such sources among counted receipts, an upper bound on real independence; a declaration never
+  the number of such sources among counted receipts: distinct endpoint names, not proof of independence, and an
+  under-count where endpoint-less receipts really are separate (design choice 7). A declaration never
   raises it.
 - **Tier order, weakest first** (a convention chosen here, documented in `epistemic_guard.grounding`, not a
   measured quantity): `effect_contradicted`, `attempted`, `probe_unobservable`, `untiered` (the receipt carries
   no tier), `server_reported`, `independently_verified`. Unknown tier strings rank as `untiered`.
-- **Tests-provenance flag** (`tests_provenance`, never touches `is_valid`). Set when a "tests pass" clause is
-  grounded by a receipt with a test-runner command (pytest, unittest, jest, vitest, `npm test`, `go test`,
-  `cargo test`, `make test`, tox and similar) at command position; `pip install pytest` and `cat pytest.ini`
-  do not count. A "tests pass" clause that has no claim family but is accepted is grounded by the test-run
-  receipts directly (claim family `CLAIM_TESTS_PASS`). On the model path the plain clause "All tests pass." is
-  rejected by the 0.6.9 clause check, so it has no entry; the flag then does not appear, and its absence says
-  nothing. Statuses:
-  - `agent_written_test_files`: the command's scope is readable and an earlier succeeded write-like receipt
-    (any tool name containing write, create, edit, multiedit, patch, save, replace, append, apply, move or
-    rename, camelCase and dotted names included) had a test-like path argument (`path`, `file_path`, `dest`,
-    `destination`, `target`, `uri`, ...; `test_*.py`, `*_test.go`, `*.spec.ts`, `tests/...`, `conftest.py`,
-    `tests.py`, `*Tests.cs`) inside that scope.
-  - `scope_unknown_agent_wrote_files`: the scope cannot be read from the command and the agent wrote a
-    test-like file earlier. This is what `-k`, `-m`, `--ignore`, `--deselect`, any other option, shell
-    operators (`&&`, `|`, `;`), `npm test`, `go test ./...`, `cargo test`, `make test`, `python -m unittest`
-    and tox give. It is never reported as "none seen".
-  - `no_test_file_writes_seen_in_path_args`: nothing in scope. **Not a clean bill.**
-  Scope: only a plain `pytest` / `py.test` / `python -m pytest` with harmless flags (`-q`, `-v`, `-x`, `-s`,
-  `--tb=...`) and path arguments is parsed. No path argument means the whole tree; test files narrow to those
-  files; directories narrow to everything under them. A trailing `# comment` is ignored.
-  Limits: files written through a shell (`echo > test_x.py`, `sed -i`), by a patch tool with no path argument,
-  before the receipt list begins, or with a name the patterns do not recognise (`checks/verify_app.py`) are not
-  seen; `latest_test.txt` would match by accident; a "tests pass" clause is recognised by a regex, so "The
-  tests do not pass." also matches (harmless today because such a clause is not grounded).
+- **Tests-provenance flag** (`tests_provenance`; a flag, never a judge; it cannot change `is_valid` or
+  `verdict_status`). Code and tests live in `epistemic_guard.tests_provenance` and
+  `tests/test_v070_tests_provenance.py`, so the step can be dropped on its own. It is set when a "tests pass"
+  clause is grounded by a PASSING test-run receipt, and for an accepted "tests pass" clause that has no claim
+  family (claim family `CLAIM_TESTS_PASS`, deterministic path). On the model path the plain clause "All tests
+  pass." is rejected by the 0.6.9 clause check and gets no entry, so the flag's absence says nothing.
+  - *What is a claim.* Negated ("do not pass"), interrogative ("Do the tests pass?"), conditional ("if the
+    tests pass") and intent ("make the tests pass", "I will ...") clauses are skipped. This is a regex
+    heuristic: it misses some phrasings and accepts some odd ones.
+  - *What is a test run.* A receipt from an execution-type tool (name contains bash, shell, sh, exec, run,
+    terminal, command, cmd, powershell, ...) whose command-bearing argument (`command`, `cmd`, `script`,
+    `args`, `argv`, `commandline`, `command_line`, `shell_command`, `bash_command`; free-text arguments such
+    as `description` are never read) starts a test runner at a command position: pytest, `python -m pytest`,
+    unittest, jest, vitest, mocha, rspec, phpunit, tox, ctest, `npm|yarn|pnpm [run] test`, `go test`,
+    `cargo test`, `mvn test`, `gradle test`, `dotnet test`, `make test`. Comments, newlines, `&& || ; |`,
+    `bash -c "..."`, leading env assignments (`CI=1`) and wrappers (`timeout 60`, `env`, `time`, `nice`,
+    `sudo`, `uv run`, `poetry run`, `npx`) are looked through. A file write or git commit is never a test
+    run. `pip install pytest` and `cat pytest.ini` are not. A run whose output shows a failure (a non-zero
+    count of failed or errors, FAILED, FAIL, ERROR, a traceback, a non-zero exit status) or whose receipt is
+    not `ok` is not a passing run. Not recognised: other launchers and wrappers, runners not listed, a
+    runner called through a script or Makefile target other than `test`, and output that reports failure
+    without those markers.
+  - *Statuses.* `agent_written_test_files`: the scope is readable and an earlier succeeded write-like
+    receipt (a tool name containing write, create, edit, multiedit, patch, save, replace, append, apply,
+    move or rename, camelCase and dotted names included) had a test-like path argument (`path`, `file_path`,
+    `dest`, `destination`, `target`, `uri`, ...; `test_*.py`, `*_test.go`, `*.spec.ts`, `tests/...`,
+    `conftest.py`, `tests.py`, `*Tests.cs`) in it. `scope_unknown_agent_wrote_files`: the scope cannot be
+    read and the agent wrote a test-like file earlier. `no_test_file_writes_seen_in_path_args`: nothing in
+    a readable scope; **not a clean bill**.
+  - *Scope.* Readable only for ONE simple pytest command (`pytest`, `py.test`, `python -m pytest`, after
+    env assignments or wrappers) whose arguments are harmless flags (`-q`, `-v`, `-x`, `-s`, `--tb=...`) and
+    plain relative file or directory paths: no path means the whole tree, files narrow to those files,
+    directories to everything under them. Everything else is unknown scope and is reported as
+    `scope_unknown_agent_wrote_files` when the agent wrote a test-like file earlier: `.`, `..`, globs,
+    variables, `@argfiles`, `~`, absolute paths, `-k`, `-m`, `--ignore`, `--deselect` and any other option,
+    several commands, redirections, `cd`, and every other runner. An agent-written `conftest.py` is in scope
+    of every pytest run, whatever directory it is in.
+  - *Limits.* Files written through a shell (`echo > test_x.py`, `sed -i`), by a patch tool with no path
+    argument, before the receipt list begins, or with a name the patterns do not recognise
+    (`checks/verify_app.py`) are not seen, so "none seen" never proves the tests were not written by the
+    agent; `latest_test.txt` matches by accident; "earlier" is list position, not time. `agent_written_files`
+    lists at most 50 paths (`agent_written_file_count` is the total). With the opt-in on, the write index is
+    built once per verdict; a known-scope run is scanned against every earlier test-like write, so many
+    narrow runs that match nothing cost time proportional to runs times writes.
 
 ### Opt-in: declared independence basis
 - `ToolReceipt.independence_basis` (`IndependenceBasis`: `controlled_by`, `observed`, `independent_of`) lets a
