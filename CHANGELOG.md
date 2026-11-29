@@ -48,7 +48,8 @@ classifier, the taint matcher or the CLI. No performance or accuracy figures; th
   `#id`), or the whole clause when it names none. The tier of a named part is the strongest tier among the
   sources that ground it, where within one source (normalised `endpoint_id`) only the LATEST receipt counts,
   receipts from the current turn are preferred over `prior_receipts`, and anything not counted is listed with
-  `counted=false`. "Latest" is position in the receipt list, not time. Different parts combine by weakest
+  `counted=false`. "Latest" is position in the receipt list, not time, and receipts are told apart by their
+  position, never by `call_id` (the library parsers can reuse ids). Different parts combine by weakest
   link into `weakest_tier`. For a clause that names no target, several matching receipts are not
   corroboration (they are every family-matching receipt): the part reports the WEAKEST candidate tier and
   `match_ambiguous=true`. A receipt whose arguments name no target (the relaxed path that makes a verdict
