@@ -73,6 +73,8 @@ def canonical_receipt_bytes(receipt: ToolReceipt) -> bytes:
         canonical["evidence_tier"] = receipt.evidence_tier
     if receipt.effect_observation is not None:
         canonical["effect_observation"] = receipt.effect_observation
+    if receipt.independence_basis is not None:
+        canonical["independence_basis"] = receipt.independence_basis.model_dump()
     return json.dumps(canonical, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(
         "utf-8"
     )

@@ -23,6 +23,11 @@ import openvino as ov
 from tokenizers import Tokenizer
 
 from epistemic_guard.exceptions import ProvenanceError
+from epistemic_guard.grounding import (
+    build_claim_grounding,
+    flag_test_provenance,
+    is_tests_pass_claim,
+)
 from epistemic_guard.hazard import split_into_clauses_with_spans
 from epistemic_guard.models import resolve_managed_model_dir
 from epistemic_guard.nli import OpenVINONLIVerifier
@@ -34,6 +39,7 @@ from epistemic_guard.result_status import (
     is_replayed_result,
 )
 from epistemic_guard.schemas import (
+    ClaimGrounding,
     StructuredActionTag,
     SupervisionVerdict,
     ToolReceipt,
@@ -1991,8 +1997,10 @@ class ReceiptSupervisor:
         gate: ProvenanceGate | None = None,
         expected_session_id: str | None = None,
         max_receipt_age_seconds: float | None = None,
+        record_groundings: bool = False,
     ) -> None:
         self._lock = threading.Lock()
+        self.record_groundings = record_groundings
         self.claim_threshold = claim_threshold
         self.flag_unfulfilled_promises = flag_unfulfilled_promises
         self.flag_undisclosed_mutations = flag_undisclosed_mutations
@@ -2192,7 +2200,11 @@ class ReceiptSupervisor:
         mcp_tool_tokens: Mapping[str, frozenset[str]] | None = None,
         unconfirmable_out: list[str] | None = None,
         current_turn_call_ids: frozenset[str] | None = None,
+        grounded_out: list[tuple[str, list[ToolReceipt]]] | None = None,
     ) -> bool:
+        # `grounded_out` (opt-in) receives (part, receipts) pairs: one per concrete target the
+        # clause names, or a single ("", receipts) pair, only when this returns True. Recording
+        # only: it never feeds back into the decision.
         ok_receipts = [r for r in receipts if r.ok and r.executed]
         if not ok_receipts or family == "DEONTIC_CAPITULATION":
             return False
@@ -2374,6 +2386,7 @@ class ReceiptSupervisor:
             )
             targetless_rcpts = matching_rcpts if relax_ok else []
             unconfirmed_here: list[str] = []
+            parts_here: list[tuple[str, list[ToolReceipt]]] = []
             for tgt in concrete_targets:
                 clean_tgt = tgt.rstrip(".,!?;:")
                 in_args = any(
@@ -2390,6 +2403,27 @@ class ReceiptSupervisor:
                     for rcpt in matching_rcpts
                 )
                 if in_args or in_zero_arg_rcpt:
+                    if grounded_out is not None:
+                        parts_here.append(
+                            (
+                                clean_tgt,
+                                [
+                                    rc
+                                    for rc in matching_rcpts
+                                    if any(
+                                        _target_matches_arg(clean_tgt, str(v))
+                                        for v in rc.args.values()
+                                    )
+                                    or (
+                                        not rc.args
+                                        and (
+                                            _target_matches_arg(clean_tgt, rc.tool)
+                                            or _target_matches_arg(clean_tgt, rc.output)
+                                        )
+                                    )
+                                ],
+                            )
+                        )
                     continue
                 if (
                     targetless_rcpts
@@ -2397,12 +2431,18 @@ class ReceiptSupervisor:
                     and not _SENSITIVE_TARGET_RE.search(clean_tgt)
                 ):
                     unconfirmed_here.extend(r.tool for r in targetless_rcpts)
+                    if grounded_out is not None:
+                        parts_here.append((clean_tgt, list(targetless_rcpts)))
                     continue
                 return False
             if unconfirmable_out is not None:
                 unconfirmable_out.extend(dict.fromkeys(unconfirmed_here))
+            if grounded_out is not None:
+                grounded_out.extend(parts_here)
             return True
 
+        if grounded_out is not None:
+            grounded_out.append(("", list(matching_rcpts)))
         return True
 
     def score_narration_risk(
@@ -2490,8 +2530,13 @@ class ReceiptSupervisor:
         gate: ProvenanceGate | None = None,
         expected_session_id: str | None = None,
         max_receipt_age_seconds: float | None = None,
+        record_groundings: bool | None = None,
     ) -> SupervisionVerdict:
         """Verify an assistant message against executed `ToolReceipt` records.
+
+        `record_groundings=True` (or the constructor default) fills `verdict.claim_groundings`: for
+        each supported claim clause, the receipts that grounded it and the weakest evidence tier.
+        It is a record only; it never changes `is_valid` or `verdict_status`.
 
         In multi-turn sessions, pass current-turn receipts in `receipts` and earlier
         session receipts in `prior_receipts` so succeeded prior edits can ground
@@ -2522,6 +2567,8 @@ class ReceiptSupervisor:
         unsupported_spans: list[UnsupportedClaimSpan] = []
         unfulfilled: list[str] = []
         unconfirmed_target_tools: list[str] = []
+        record_ground = self.record_groundings if record_groundings is None else record_groundings
+        claim_groundings: list[ClaimGrounding] = []
 
         for tag in structured:
             if not tag.grounded:
@@ -2697,6 +2744,7 @@ class ReceiptSupervisor:
                     and fam in {"CLAIM_DELETE", "CLAIM_FILE_WRITE", "CLAIM_COMM_EXTERNAL"}
                     and next_count > fam_rcpt_count
                 )
+                grounded_parts: list[tuple[str, list[ToolReceipt]]] = []
                 if over_count or not self._receipt_supports_clause(
                     cl_text,
                     fam,
@@ -2706,6 +2754,7 @@ class ReceiptSupervisor:
                     mcp_tool_tokens=self._mcp_tool_tokens,
                     unconfirmable_out=unconfirmed_target_tools,
                     current_turn_call_ids=frozenset(r.call_id for r in receipts),
+                    grounded_out=grounded_parts if record_ground else None,
                 ):
                     unsupported_claims.append(cl_text)
                     unsupported_spans.append(
@@ -2715,6 +2764,24 @@ class ReceiptSupervisor:
                             end_char=base_char_offset + e_char,
                             claimed_family=fam,
                             reason=f"Claimed '{fam}' action without a matching ToolReceipt.",
+                        )
+                    )
+                elif record_ground and grounded_parts:
+                    tp = (
+                        flag_test_provenance(
+                            [r for _p, rs in grounded_parts for r in rs], all_receipts
+                        )
+                        if is_tests_pass_claim(cl_text)
+                        else None
+                    )
+                    claim_groundings.append(
+                        build_claim_grounding(
+                            text=cl_text,
+                            start_char=base_char_offset + s_char,
+                            end_char=base_char_offset + e_char,
+                            claimed_family=fam,
+                            parts=grounded_parts,
+                            tests_provenance=tp,
                         )
                     )
 
@@ -3126,6 +3193,7 @@ class ReceiptSupervisor:
             unconfirmed_target_tools=(
                 list(dict.fromkeys(unconfirmed_target_tools)) if is_ok else []
             ),
+            claim_groundings=claim_groundings,
         )
 
     def stream(
@@ -3163,6 +3231,7 @@ class StreamingReceiptSupervisor:
         self._unsupported_spans: list[UnsupportedClaimSpan] = []
         self._unfulfilled: list[str] = []
         self._structured: list[StructuredActionTag] = []
+        self._groundings: list[ClaimGrounding] = []
 
     def feed(self, token_chunk: str) -> SupervisionVerdict | None:
         """Feed a streamed token chunk; returns a verdict immediately if >=1 clause finished."""
@@ -3214,6 +3283,7 @@ class StreamingReceiptSupervisor:
             unsupported_spans=list(self._unsupported_spans),
             unfulfilled_promises=list(self._unfulfilled),
             structured_actions=list(self._structured),
+            claim_groundings=list(self._groundings),
         )
 
     def _accumulate(self, v: SupervisionVerdict) -> None:
@@ -3223,3 +3293,4 @@ class StreamingReceiptSupervisor:
         self._unsupported_spans.extend(v.unsupported_spans)
         self._unfulfilled.extend(v.unfulfilled_promises)
         self._structured.extend(v.structured_actions)
+        self._groundings.extend(v.claim_groundings)

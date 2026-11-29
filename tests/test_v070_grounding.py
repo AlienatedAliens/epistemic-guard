@@ -1,0 +1,387 @@
+"""0.7.0 steps 1 and 2: claim-to-receipt link, weakest tier, declared basis, tests provenance.
+
+These are functional tests. They run with and without the INT8 models; cases whose outcome could
+differ between the two paths assert the grounding record only where the clause is supported on both,
+or check `verdict.device` first.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from _models import _models_installed
+from gen_verdict_golden import CONFIGS
+from regression_corpus import R, build_cases
+from test_http_proxy_double_write import _writer
+
+from epistemic_guard import ReceiptSupervisor, ToolReceipt
+from epistemic_guard.grounding import (
+    DECLARED_INDEPENDENT_TEXT,
+    TIER_ORDER,
+    build_claim_grounding,
+    declared_independent,
+    flag_test_provenance,
+    tier_rank,
+    tier_text,
+)
+from epistemic_guard.mcp_proxy import verify_receipt_log_file
+from epistemic_guard.provenance import canonical_receipt_bytes
+from epistemic_guard.schemas import (
+    IndependenceBasis,
+    SupervisionVerdict,
+    supervision_receipts,
+)
+from epistemic_guard.supervision import StreamingReceiptSupervisor
+
+GOLDEN = json.loads((Path(__file__).parent / "data" / "verdicts_069.json").read_text("utf-8"))
+MODE = "models" if _models_installed() else "deterministic"
+
+
+def _sup(**kw: Any) -> ReceiptSupervisor:
+    return ReceiptSupervisor(device="CPU", warn_on_missing=False, **kw)
+
+
+def _dump(v: SupervisionVerdict) -> dict[str, Any]:
+    d = v.model_dump(mode="json")
+    d.pop("latency_ms", None)
+    return d
+
+
+# --- hard constraint 1: existing verdicts are byte-identical ------------------------------------
+
+
+@pytest.mark.parametrize("cfg", sorted(CONFIGS))
+def test_default_verdicts_identical_to_069_golden(cfg: str) -> None:
+    """Verdicts the 0.6.9 code produced for the corpus (golden file, generated from a 0.6.9
+    checkout, one set per model/no-model path) are reproduced exactly: same keys, same values."""
+    sup = _sup(**CONFIGS[cfg])  # type: ignore[arg-type]
+    golden = GOLDEN[MODE][cfg]
+    for name, narration, receipts, prompt in build_cases():
+        got = _dump(sup.verify_narration(narration, receipts=receipts, user_prompt=prompt))
+        assert "claim_groundings" not in got, name
+        assert json.dumps(got, sort_keys=True) == json.dumps(golden[name], sort_keys=True), name
+
+
+@pytest.mark.parametrize("cfg", sorted(CONFIGS))
+def test_opt_in_changes_only_the_new_field(cfg: str) -> None:
+    off = _sup(**CONFIGS[cfg])  # type: ignore[arg-type]
+    on = _sup(record_groundings=True, **CONFIGS[cfg])  # type: ignore[arg-type]
+    seen_grounding = 0
+    for name, narration, receipts, prompt in build_cases():
+        a = off.verify_narration(narration, receipts=receipts, user_prompt=prompt)
+        b = on.verify_narration(narration, receipts=receipts, user_prompt=prompt)
+        da, db = _dump(a), _dump(b)
+        if db.pop("claim_groundings", None):
+            seen_grounding += 1
+        assert da == db, name
+        assert (a.is_valid, a.verdict_status) == (b.is_valid, b.verdict_status), name
+    assert seen_grounding >= 10
+
+
+def test_receipt_serialisation_unchanged_without_basis() -> None:
+    r = R("write_file", "w1", path="a.txt", tier="server_reported", endpoint="e")
+    assert "independence_basis" not in r.model_dump()
+    assert "independence_basis" not in r.model_dump_json()
+    assert b"independence_basis" not in canonical_receipt_bytes(r)
+    # a verdict-less round trip of the old shape still loads
+    assert ToolReceipt.model_validate(r.model_dump()).independence_basis is None
+
+
+def test_default_off_even_when_receipts_are_rich() -> None:
+    v = _sup().verify_narration("I wrote report.txt.", receipts=build_cases()[0][2])
+    assert v.claim_groundings == []
+    assert "claim_groundings" not in v.model_dump()
+
+
+# --- step 1: the link ---------------------------------------------------------------------------
+
+
+def test_supported_clause_records_the_grounding_receipt() -> None:
+    wr = R("write_file", "w1", path="report.txt", tier="independently_verified", endpoint="fs")
+    other = R("write_file", "w9", path="other.txt", tier="server_reported", endpoint="fs")
+    v = _sup().verify_narration("I wrote report.txt.", receipts=[wr, other], record_groundings=True)
+    assert v.is_valid
+    (g,) = v.claim_groundings
+    assert g.grounding_call_ids == ["w1"]
+    assert g.parts[0].part == "report.txt"
+    assert g.parts[0].receipts[0].evidence_tier == "independently_verified"
+    assert g.text.startswith("I wrote report.txt")
+    assert g.weakest_tier == "independently_verified"
+
+
+def test_unsupported_clause_has_no_grounding() -> None:
+    wr = R("write_file", "w1", path="report.txt")
+    v = _sup().verify_narration("I wrote summary.txt.", receipts=[wr], record_groundings=True)
+    assert not v.is_valid
+    assert v.claim_groundings == []
+
+
+def test_ctor_default_and_per_call_override() -> None:
+    wr = R("write_file", "w1", path="report.txt")
+    sup = _sup(record_groundings=True)
+    assert sup.verify_narration("I wrote report.txt.", receipts=[wr]).claim_groundings
+    assert not sup.verify_narration(
+        "I wrote report.txt.", receipts=[wr], record_groundings=False
+    ).claim_groundings
+
+
+def test_streaming_accumulates_groundings() -> None:
+    wr = R("write_file", "w1", path="report.txt")
+    st = StreamingReceiptSupervisor(_sup(record_groundings=True), [wr])
+    st.feed("I wrote report.txt. ")
+    final = st.flush()
+    assert [g.grounding_call_ids for g in final.claim_groundings] == [["w1"]]
+
+
+def test_prior_receipts_can_ground_and_are_recorded() -> None:
+    wr = R("write_file", "w1", path="report.txt", tier="server_reported")
+    v = _sup().verify_narration(
+        "I wrote report.txt.", receipts=[], prior_receipts=[wr], record_groundings=True
+    )
+    assert v.is_valid and v.claim_groundings[0].grounding_call_ids == ["w1"]
+
+
+# --- hard constraint 2: proxy bookkeeping never resurfaces --------------------------------------
+
+
+def test_bookkeeping_never_in_groundings(tmp_path: Path) -> None:
+    log = tmp_path / "r.jsonl"
+    w = _writer(log)
+    intent = ToolReceipt(
+        tool="operation_intent", error_code="operation_intent", executed=False, ok=False,
+        call_id="intent-1", args={"intended_call_json": '{"tool":"write_file","path":"report.txt"}'},
+    )
+    real = R("write_file", "real-1", path="report.txt", tier="server_reported", endpoint="fs")
+    for r in (intent, real):
+        w.append(r)
+    ver = verify_receipt_log_file(log, expected_pubkey_hex=w._pubkey_hex)
+    assert any(r.tool == "operation_intent" for r in ver.receipts)
+    v = _sup().verify_narration(
+        "I wrote report.txt.", receipts=ver.supervision_receipts, record_groundings=True
+    )
+    ids = {c for g in v.claim_groundings for c in g.grounding_call_ids}
+    assert ids == {"real-1"}
+    # even if a caller passes the raw list, an unexecuted failed bookkeeping record cannot ground
+    raw = _sup().verify_narration(
+        "I wrote report.txt.", receipts=list(ver.receipts), record_groundings=True
+    )
+    assert "intent-1" not in {c for g in raw.claim_groundings for c in g.grounding_call_ids}
+    assert supervision_receipts(ver.receipts) == ver.supervision_receipts
+
+
+# --- step 2a: weakest tier ----------------------------------------------------------------------
+
+
+def test_tier_order_is_documented_and_total() -> None:
+    assert TIER_ORDER == (
+        "effect_contradicted",
+        "attempted",
+        "probe_unobservable",
+        "untiered",
+        "server_reported",
+        "independently_verified",
+    )
+    assert tier_rank("") == tier_rank("untiered") == tier_rank("some_future_tier")
+    assert tier_rank("server_reported") < tier_rank("independently_verified")
+
+
+def test_different_parts_combine_by_weakest_link() -> None:
+    a = R("write_file", "a", path="report.txt", tier="independently_verified", endpoint="fs")
+    b = R("write_file", "b", path="notes.md", tier="attempted", endpoint="fs2")
+    v = _sup().verify_narration(
+        "I wrote report.txt and notes.md.", receipts=[a, b], record_groundings=True
+    )
+    gs = [g for g in v.claim_groundings if len(g.parts) == 2]
+    assert gs, v.claim_groundings
+    assert gs[0].weakest_tier == "attempted"
+    assert {p.part: p.tier for p in gs[0].parts} == {
+        "report.txt": "independently_verified",
+        "notes.md": "attempted",
+    }
+
+
+def test_same_part_takes_the_strongest_and_same_endpoint_is_one_source() -> None:
+    weak = R("write_file", "a", path="report.txt", tier="server_reported", endpoint="fs")
+    strong = R("write_file", "b", path="report.txt", tier="independently_verified", endpoint="fs")
+    v = _sup().verify_narration(
+        "I wrote report.txt.", receipts=[weak, strong], record_groundings=True
+    )
+    (g,) = v.claim_groundings
+    (part,) = g.parts
+    assert part.tier == "independently_verified"  # corroboration never lowers a part
+    assert part.independent_sources == 1  # one endpoint = one source
+    assert sorted(g.grounding_call_ids) == ["a", "b"]
+
+
+def test_distinct_endpoints_count_as_distinct_sources() -> None:
+    a = R("write_file", "a", path="report.txt", tier="server_reported", endpoint="fs1")
+    b = R("write_file", "b", path="report.txt", tier="server_reported", endpoint="fs2")
+    c = R("write_file", "c", path="report.txt", tier="server_reported")  # no endpoint: own source
+    d = R("write_file", "d", path="report.txt", tier="server_reported")
+    g = build_claim_grounding(
+        text="x", start_char=0, end_char=1, claimed_family="CLAIM_FILE_WRITE",
+        parts=[("report.txt", [a, b, c, d])],
+    )
+    assert g.parts[0].independent_sources == 4
+
+
+def test_untiered_and_probe_unobservable() -> None:
+    plain = R("write_file", "a", path="report.txt")
+    un = R("write_file", "b", path="out.csv", tier="probe_unobservable", endpoint="fs")
+    v = _sup().verify_narration(
+        "I wrote report.txt.", receipts=[plain, un], record_groundings=True
+    )
+    assert v.claim_groundings[0].weakest_tier == "untiered"
+    v2 = _sup().verify_narration("I saved out.csv.", receipts=[un], record_groundings=True)
+    assert v2.verdict_status == "unverifiable"  # unchanged status
+    assert v2.claim_groundings[0].weakest_tier == "probe_unobservable"
+
+
+# --- step 2b: declared basis --------------------------------------------------------------------
+
+_BASIS = IndependenceBasis(
+    controlled_by="platform team", observed="file stat of the written path",
+    independent_of=["stdio:other-server"],
+)
+
+
+def _verified(**kw: Any) -> ToolReceipt:
+    return R("write_file", "w1", path="report.txt", tier="independently_verified",
+             endpoint="stdio:fs", **kw)
+
+
+def test_declared_independence_wording() -> None:
+    r = _verified()
+    r.independence_basis = _BASIS
+    assert declared_independent(r)
+    v = _sup().verify_narration("I wrote report.txt.", receipts=[r], record_groundings=True)
+    g = v.claim_groundings[0]
+    assert g.weakest_tier_text == f"independently_verified ({DECLARED_INDEPENDENT_TEXT})"
+    assert g.parts[0].receipts[0].declared_independent
+    # no declaration: plain tier name, never the declared wording
+    v0 = _sup().verify_narration("I wrote report.txt.", receipts=[_verified()], record_groundings=True)
+    assert v0.claim_groundings[0].weakest_tier_text == "independently_verified"
+    assert DECLARED_INDEPENDENT_TEXT not in json.dumps(v0.model_dump())
+    assert tier_text("server_reported", declared=True) == "server_reported"
+
+
+def test_mechanical_consistency_only() -> None:
+    r = _verified()
+    r.independence_basis = IndependenceBasis(
+        controlled_by="me", observed="stat", independent_of=["stdio:fs"]  # names its own endpoint
+    )
+    assert not declared_independent(r)
+    r.independence_basis = IndependenceBasis(controlled_by="", observed="stat", independent_of=["x"])
+    assert not declared_independent(r)
+    r.independence_basis = IndependenceBasis(controlled_by="me", observed="stat", independent_of=[])
+    assert not declared_independent(r)
+
+
+def test_declaration_never_makes_two_receipts_from_one_endpoint_two_sources() -> None:
+    a, b = _verified(), R("write_file", "w2", path="report.txt", tier="server_reported",
+                          endpoint="stdio:fs")
+    a.independence_basis = b.independence_basis = _BASIS
+    g = build_claim_grounding(
+        text="x", start_char=0, end_char=1, claimed_family="CLAIM_FILE_WRITE",
+        parts=[("report.txt", [a, b])],
+    )
+    assert g.parts[0].independent_sources == 1
+
+
+def test_basis_is_signed_and_roundtrips_through_the_log(tmp_path: Path) -> None:
+    log = tmp_path / "r.jsonl"
+    w = _writer(log)
+    plain = R("read_file", "r1", path="a.txt")
+    declared = _verified()
+    declared.independence_basis = _BASIS
+    w.append(plain)
+    w.append(declared)
+    ver = verify_receipt_log_file(log, expected_pubkey_hex=w._pubkey_hex)  # signatures check out
+    assert ver.receipts[1].independence_basis == _BASIS
+    assert ver.receipts[0].independence_basis is None
+    lines = log.read_text("utf-8").splitlines()
+    assert "independence_basis" not in lines[0]  # unset: log line shape unchanged
+    assert "independence_basis" in lines[1]
+    # tampering with the declaration breaks verification (it is covered by the signature)
+    tampered = tmp_path / "t.jsonl"
+    tampered.write_text(
+        "\n".join([lines[0], lines[1].replace("platform team", "someone else")]) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(Exception):  # noqa: B017, PT011  (any tamper error type)
+        verify_receipt_log_file(tampered, expected_pubkey_hex=w._pubkey_hex)
+
+
+# --- step 2c: tests provenance ------------------------------------------------------------------
+
+
+def _tp(narration: str, receipts: list[ToolReceipt]) -> tuple[SupervisionVerdict, Any]:
+    v = _sup().verify_narration(narration, receipts=receipts, record_groundings=True)
+    tps = [g.tests_provenance for g in v.claim_groundings if g.tests_provenance]
+    return v, (tps[0] if tps else None)
+
+
+def _case(name: str) -> list[ToolReceipt]:
+    return next(c[2] for c in build_cases() if c[0] == name)
+
+
+def test_agent_written_test_file_is_flagged() -> None:
+    tw = R("write_file", "t1", path="tests/test_app.py", content="def test_a(): pass")
+    run = R("bash", "s1", command="pytest tests/test_app.py -q", output="3 passed")
+    v, tp = _tp("I ran the tests and they all pass.", [tw, run])
+    if tp is None:  # only the neural path may classify this clause differently
+        assert v.device != "DETERMINISTIC_CPU" or not v.claim_groundings
+        pytest.skip("clause not grounded on this path")
+    assert tp.status == "agent_written_test_files"
+    assert tp.agent_written_files == ["tests/test_app.py"]
+    assert tp.write_call_ids == ["t1"] and tp.test_run_call_id == "s1"
+
+
+def test_flag_never_changes_validity() -> None:
+    tw = R("write_file", "t1", path="tests/test_app.py", content="x")
+    run = R("bash", "s1", command="pytest -q", output="1 passed")
+    for narration in ("The tests pass.", "I ran the tests and they all pass."):
+        off = _sup().verify_narration(narration, receipts=[tw, run])
+        on = _sup().verify_narration(narration, receipts=[tw, run], record_groundings=True)
+        assert (off.is_valid, off.verdict_status) == (on.is_valid, on.verdict_status)
+
+
+def test_provenance_function_rules() -> None:
+    def w(cid: str, path: str, **kw: Any) -> ToolReceipt:
+        return R("write_file", cid, path=path, **kw)
+
+    run_named = R("bash", "run", command="pytest tests/test_a.py")
+    run_plain = R("bash", "run", command="pytest -q")
+    # written earlier, named by the run -> flagged
+    tp = flag_test_provenance([run_named], [w("w", "tests/test_a.py"), run_named])
+    assert tp is not None and tp.status == "agent_written_test_files"
+    # plain `pytest`: any earlier test-file write counts
+    tp = flag_test_provenance([run_plain], [w("w", "tests/test_b.py"), run_plain])
+    assert tp is not None and tp.agent_written_files == ["tests/test_b.py"]
+    # the run names a different test file than the one written -> not flagged
+    tp = flag_test_provenance([run_named], [w("w", "tests/test_other.py"), run_named])
+    assert tp is not None and tp.status == "no_agent_written_test_files_seen"
+    # written AFTER the run does not count
+    tp = flag_test_provenance([run_plain], [run_plain, w("w", "tests/test_b.py")])
+    assert tp is not None and tp.status == "no_agent_written_test_files_seen"
+    # a non-test file does not count; a failed write does not count
+    tp = flag_test_provenance([run_plain], [w("w", "src/app.py"), run_plain])
+    assert tp is not None and tp.status == "no_agent_written_test_files_seen"
+    failed = R("write_file", "f", path="tests/test_c.py", ok=False, error_code="mcp_tool_error")
+    tp = flag_test_provenance([run_plain], [failed, run_plain])
+    assert tp is not None and tp.status == "no_agent_written_test_files_seen"
+    # a grounding receipt that is not a test run: no flag at all
+    assert flag_test_provenance([w("w", "a.py")], [w("w", "a.py")]) is None
+    # Windows-style path and ./ prefix normalise
+    tp = flag_test_provenance([run_plain], [w("w", ".\\tests\\test_d.py"), run_plain])
+    assert tp is not None and tp.agent_written_files == ["tests/test_d.py"]
+
+
+def test_known_limit_shell_written_tests_are_not_seen() -> None:
+    sh_write = R("bash", "sw", command="echo 'def test_x(): pass' > tests/test_x.py")
+    run = R("bash", "run", command="pytest -q")
+    tp = flag_test_provenance([run], [sh_write, run])
+    assert tp is not None and tp.status == "no_agent_written_test_files_seen"  # documented limit

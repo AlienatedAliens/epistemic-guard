@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Final
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from epistemic_guard.exceptions import SignatureTamperError
 
@@ -461,6 +461,18 @@ def _validate_and_decode_aer1(
     return canon_bytes, canon_obj, computed_hex, legacy_prod
 
 
+class IndependenceBasis(BaseModel):
+    """A deployer's DECLARATION of why an observation is independent of the tool server's own
+    report. The verifier does not establish any of it; it only checks mechanical consistency
+    (see `epistemic_guard.grounding`). Every field is a free-text or id string the deployer chose.
+    """
+
+    controlled_by: str = ""  # who operates the observation point
+    observed: str = ""  # what it read (e.g. "file stat of the written path")
+    # endpoint ids or systems the observation point is separate from
+    independent_of: list[str] = Field(default_factory=list)
+
+
 class ToolReceipt(BaseModel):
     """Execution or pre-execution rejection receipt emitted for a tool call attempt."""
 
@@ -479,6 +491,19 @@ class ToolReceipt(BaseModel):
     timestamp_utc: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     session_id: str = ""
     signature: str = ""
+    # Optional, deployer-declared independence basis (0.7.0). Never set by the library itself.
+    # Omitted from `model_dump()` / JSON when unset, so receipts and logs that do not use it
+    # serialise exactly as before. Signed (included in the canonical bytes) only when set.
+    independence_basis: IndependenceBasis | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_independence_basis(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if data.get("independence_basis") is None:
+            data.pop("independence_basis", None)
+        return data
 
     @classmethod
     def from_aer1(
@@ -740,6 +765,57 @@ class UnsupportedClaimSpan(BaseModel):
     reason: str
 
 
+class GroundingReceiptRef(BaseModel):
+    """One receipt that grounded a claim part (0.7.0, opt-in `record_groundings`)."""
+
+    call_id: str
+    tool: str
+    endpoint_id: str = ""
+    evidence_tier: str = ""  # as recorded on the receipt; "" when the receipt carries none
+    # True only when the receipt carries a deployer-declared basis that passed the mechanical
+    # check. A declaration, not a verified fact: always render as "declared independent by the
+    # deployer".
+    declared_independent: bool = False
+
+
+class ClaimPartGrounding(BaseModel):
+    """The receipts that ground one part of a claim (a named target, or the whole clause)."""
+
+    part: str = ""  # the concrete target the clause names ("" = the clause as a whole)
+    receipts: list[GroundingReceiptRef] = Field(default_factory=list)
+    # Distinct observation sources among `receipts`: receipts sharing an `endpoint_id` are ONE
+    # source; a receipt with no endpoint_id is its own source.
+    independent_sources: int = 0
+    tier: str = ""  # strongest tier among `receipts` (see `epistemic_guard.grounding`)
+
+
+class ClaimTestsProvenance(BaseModel):
+    """Flag on a 'tests pass' claim grounded by a test-run receipt. A heuristic flag, never a
+    judgment: it does not affect `is_valid` or `verdict_status`.
+    """
+
+    # "agent_written_test_files" or "no_agent_written_test_files_seen" (not a clean bill)
+    status: str
+    test_run_call_id: str = ""
+    agent_written_files: list[str] = Field(default_factory=list)
+    write_call_ids: list[str] = Field(default_factory=list)
+
+
+class ClaimGrounding(BaseModel):
+    """Which receipts grounded one SUPPORTED claim clause (0.7.0, opt-in `record_groundings`)."""
+
+    text: str
+    start_char: int
+    end_char: int
+    claimed_family: str
+    parts: list[ClaimPartGrounding] = Field(default_factory=list)
+    grounding_call_ids: list[str] = Field(default_factory=list)  # all parts, de-duplicated
+    # Weakest link across `parts` of each part's strongest tier; "" when nothing was recorded.
+    weakest_tier: str = ""
+    weakest_tier_text: str = ""  # human wording; says "declared independent by the deployer"
+    tests_provenance: ClaimTestsProvenance | None = None
+
+
 class SupervisionVerdict(BaseModel):
     """Clause-level action-receipt verification result."""
 
@@ -756,6 +832,18 @@ class SupervisionVerdict(BaseModel):
     # Tools whose receipt named no target, so a claim naming a file could be neither confirmed nor
     # contradicted. Drives `verdict_status="unverifiable"`; count these per tool before trusting it.
     unconfirmed_target_tools: list[str] = Field(default_factory=list)
+    # Opt-in (`record_groundings`): which receipts grounded each supported clause. Omitted from
+    # `model_dump()` / JSON while empty, so verdicts that do not use it serialise exactly as before.
+    claim_groundings: list[ClaimGrounding] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_claim_groundings(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if not data.get("claim_groundings"):
+            data.pop("claim_groundings", None)
+        return data
 
     def to_retry_prompt(self, executed_receipts: Sequence[ToolReceipt] | None = None) -> str:
         """Build a concise system/developer correction prompt for automatic LLM retry loops."""
