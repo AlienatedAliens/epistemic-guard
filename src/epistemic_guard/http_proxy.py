@@ -184,7 +184,7 @@ class _TrackedHTTPHandler(urllib.request.HTTPHandler):
         self._phase = phase
 
     def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
-        return self.do_open(  # type: ignore[arg-type]
+        return self.do_open(
             lambda *a, **k: _TrackedHTTPConnection(*a, phase=self._phase, **k), req
         )
 
@@ -195,7 +195,7 @@ class _TrackedHTTPSHandler(urllib.request.HTTPSHandler):
         self._phase = phase
 
     def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
-        return self.do_open(  # type: ignore[arg-type]
+        return self.do_open(
             lambda *a, **k: _TrackedHTTPSConnection(*a, phase=self._phase, **k),
             req,
             context=self._context,  # type: ignore[attr-defined]
