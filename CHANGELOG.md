@@ -2,7 +2,7 @@
 
 This file starts at 0.6.7. Earlier releases are described by their git tags and GitHub release notes.
 
-## 0.7.3 (unreleased)
+## 0.7.3 (2026-11-30)
 
 **Fixed: one long unbroken token in a receipt made verification quadratic.** A single run of name characters
 inside a tool argument (a base64 blob, a minified line, a long hex string, a long path-like string) made
