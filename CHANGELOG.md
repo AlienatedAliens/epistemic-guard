@@ -2,6 +2,68 @@
 
 This file starts at 0.6.7. Earlier releases are described by their git tags and GitHub release notes.
 
+## 0.7.0 (unreleased)
+
+Records which receipts grounded each supported claim, and what the weakest evidence behind it was. Additive:
+no verdict status and no `is_valid` result changes, and nothing here is wired into the claim classifier, the
+taint matcher or the CLI. No performance or accuracy figures; the tests are functional tests.
+
+### On by default
+- **Nothing changes in a verdict unless you ask.** `SupervisionVerdict` gains a field `claim_groundings`, but
+  it is left out of `model_dump()` / JSON while empty, so a verdict produced without the opt-in below
+  serialises with the same keys and values as 0.6.9. `tests/test_v070_grounding.py` checks this against
+  verdicts the 0.6.9 code produced for 35 fixed cases, in two configurations, on the model path and on the
+  deterministic path (a functional check on those cases, not a measure of how often it holds elsewhere).
+- `ToolReceipt` gains an optional `independence_basis` (see below). It is left out of `model_dump()`, the
+  log line and the signed bytes while unset, so receipts and logs that do not use it are unchanged.
+- The proxy bookkeeping filter is untouched. The link is built only from the receipts the supervisor is
+  given; `operation_intent` records are dropped before that by the existing filter, and an unexecuted
+  record could not ground a claim anyway (tested with a real proxy-style log).
+
+### Opt-in: `record_groundings`
+- **Claim-to-receipt link.** `ReceiptSupervisor(record_groundings=True)` or
+  `verify_narration(..., record_groundings=True)` fills `verdict.claim_groundings`: one `ClaimGrounding` per
+  prose claim clause the supervisor accepted, with the clause text and offsets, its claim family, the
+  `call_id`, tool, `endpoint_id` and evidence tier of each grounding receipt, and the de-duplicated
+  `grounding_call_ids`. The streaming supervisor accumulates them. Clauses that were flagged get no entry.
+  Structured action tags (`structured_actions`) and the whole-narration checks are not covered.
+- **Parts and weakest tier.** A clause has parts: each concrete target it names (file name, URL, email,
+  `#id`), or the whole clause when it names none. Receipts grounding the same part count as the strongest of
+  their tiers; different parts combine by weakest link. Receipts with the same non-empty `endpoint_id` are
+  one source (`independent_sources`); a receipt with no `endpoint_id` is its own source. The source count is
+  reported and does not change the tier. `weakest_tier` is the result.
+- **Tier order, weakest first** (a convention chosen here, documented in `epistemic_guard.grounding`, not a
+  measured quantity): `effect_contradicted`, `attempted`, `probe_unobservable`, `untiered` (the receipt
+  carries no tier), `server_reported`, `independently_verified`. Unknown tier strings rank as `untiered`.
+- **Which receipt counts as grounding** is the set the existing clause check matched against the clause's
+  targets; the record is read from that check and does not feed back into it.
+- **Tests-provenance flag.** For a clause that reads as a "tests pass" claim and is grounded by a receipt
+  whose argument looks like a test-runner command (pytest, unittest, jest, `go test`, `cargo test`, `npm
+  test` and similar), `tests_provenance` says whether an earlier, succeeded write-like receipt in the same
+  receipt list had a test-file path argument (`test_*.py`, `*_test.go`, `*.spec.ts`, `tests/...`,
+  `conftest.py`). If the command names test files, only writes to those paths count; if it names none, any
+  earlier test-file write counts. It is a flag, not a judgment, and never touches `is_valid`.
+  Limits: files written through a shell (`echo > test_x.py`), by a patch tool with no path argument, or
+  before the receipt list begins are not seen, so `no_agent_written_test_files_seen` does not mean the agent
+  did not write the tests; "earlier" is list position, not time.
+
+### Opt-in: declared independence basis
+- `ToolReceipt.independence_basis` (`IndependenceBasis`: `controlled_by`, `observed`, `independent_of`) lets a
+  deployer declare why an observation does not rest on the tool server's own report. Nothing sets it for you.
+- The verifier checks only mechanical consistency: all three parts filled in, and the receipt's own
+  `endpoint_id` not listed under `independent_of`. It does not establish that the declaration is true. Where
+  the weakest tier is `independently_verified` and the receipt passes that check, the tier text reads
+  `independently_verified (declared independent by the deployer)`; without a declaration it reads
+  `independently_verified`. Two receipts from one `endpoint_id` count as one source whatever they declare.
+- **Signed when set.** `canonical_receipt_bytes` includes the basis only when it is set, so existing
+  signatures are unaffected. A receipt that carries one cannot be verified by an older release, which would
+  rebuild its signed bytes without the field and reject the signature. It is not carried in AER-1 export or
+  by the MCP server's `verify_narration` receipt parser, and no proxy fills it in.
+
+### Not in this release
+- No disputed state, no human-refusal state, no change to any verdict status. No CLI flag or MCP tool
+  parameter exposes `record_groundings` yet.
+
 ## 0.6.9 (2026-11-29)
 
 HTTP proxy, filesystem-probe and observability changes. The only change in `supervision.py` is a 5-line
