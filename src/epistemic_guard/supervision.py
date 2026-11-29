@@ -25,9 +25,6 @@ from tokenizers import Tokenizer
 from epistemic_guard.exceptions import ProvenanceError
 from epistemic_guard.grounding import (
     build_claim_grounding,
-    flag_test_provenance,
-    is_test_run,
-    is_tests_pass_claim,
 )
 from epistemic_guard.hazard import split_into_clauses_with_spans
 from epistemic_guard.models import resolve_managed_model_dir
@@ -45,6 +42,11 @@ from epistemic_guard.schemas import (
     SupervisionVerdict,
     ToolReceipt,
     UnsupportedClaimSpan,
+)
+from epistemic_guard.tests_provenance import (
+    flag_test_provenance,
+    is_test_run,
+    is_tests_pass_claim,
 )
 
 DEFAULT_SEQ_LEN: Final[int] = 192
