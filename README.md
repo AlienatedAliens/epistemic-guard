@@ -68,6 +68,16 @@ epistemic-guard install-hooks --flag-undisclosed
 
 ---
 
+## Recent releases (0.6.8 to 0.7.0)
+
+These are functional changes. None comes with a new accuracy or false-alarm figure, and the pre-registered study measures 0.6.8 (commit `79fd6ed`), not the later versions. The full notes, including what changed by default, are in [CHANGELOG.md](CHANGELOG.md).
+
+- **0.7.0:** records which receipts backed each supported claim and the weakest evidence behind it (a per-claim tier), and adds an optional declared independence basis. Default verdicts are unchanged from 0.6.9 (35 golden cases). Read the downgrade hazard first: a log that carries a declared basis is rejected as tampered by 0.6.9 and earlier.
+- **0.6.9:** the HTTP proxy refuses a keyed retry as "in doubt" (HTTP 409, JSON-RPC `-32003`) when the first attempt has no recorded outcome, and adds a per-key in-flight guard, an opt-in probe settle window, an opt-in replay marker and OpenTelemetry attributes.
+- **0.6.8:** tool results that read as unknown or uncertain are classified by value, and more claim wordings are caught by the deterministic rules when the INT8 models are absent.
+
+---
+
 ## 1. Out-of-Process MCP Receipt Proxies (`mcp-proxy`, `mcp-http-proxy`, `wrap-config`)
 
 Wrap any stdio or Streamable HTTP MCP server (`Claude Desktop`, `Cursor`, `Cline`, `Windsurf`, or custom agents in any language). The Ed25519 signing key stays inside the proxy OS process; `EPISTEMIC_GUARD_*` signing secrets (`EPISTEMIC_GUARD_MCP_KEY_HEX`, `EPISTEMIC_GUARD_MASTER_KEY`, etc.) are stripped before spawning child MCP servers. Every `tools/call` completion, tool runtime error (`isError: true`), JSON-RPC pre-execution rejection (`-32602`), and mid-call server crash is signed into an append-only RFC 6962 Merkle JSONL log, with optional `--pin-tools` SHA-256 schema pinning against mid-session MCP rug-pulls.
