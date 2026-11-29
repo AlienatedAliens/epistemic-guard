@@ -2,7 +2,7 @@
 
 This file starts at 0.6.7. Earlier releases are described by their git tags and GitHub release notes.
 
-## 0.7.0 (unreleased)
+## 0.7.0 (2026-11-29)
 
 **Downgrade hazard, read first.** A receipt that carries `independence_basis` is signed with that field. A
 verifier older than 0.7.0 rebuilds the signed bytes without it and rejects the WHOLE log with

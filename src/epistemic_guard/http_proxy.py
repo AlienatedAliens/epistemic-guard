@@ -1,7 +1,7 @@
 """Streamable HTTP / SSE MCP reverse proxy with Ed25519 Merkle receipts, `tools/list` rug-pull
 pinning, and durable Lost-Response Contract (`A1`–`A5`) idempotent operation recovery.
 
-Double-write protection for keyed `tools/call` requests (0.6.9, unreleased):
+Double-write protection for keyed `tools/call` requests (0.6.9):
 
 * In-flight guard. The server is threaded. A per-operation-key lock makes a second request with
   the same key wait for the first, then take the normal path: replay the recorded result, or get
