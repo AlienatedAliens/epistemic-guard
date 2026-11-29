@@ -33,7 +33,10 @@ def test_value_names_a_target_fixed_cases(text: str) -> None:
 
 
 def _sup() -> ReceiptSupervisor:
-    return ReceiptSupervisor(device="CPU", warn_on_missing=False)
+    sup = ReceiptSupervisor(device="CPU", warn_on_missing=False)
+    # The first call after construction loads the models (about 1.2 s); keep that out of the timings.
+    sup.verify_narration("I wrote report.txt.", receipts=[_rcpt(args={"input": "aaaa"})])
+    return sup
 
 
 def _rcpt(**kw: object) -> ToolReceipt:
@@ -65,20 +68,25 @@ def _time(call) -> float:  # type: ignore[no-untyped-def]
     return time.perf_counter() - t0
 
 
+def _field_receipt(field: str, tok: str) -> ToolReceipt:
+    if field == "args.input":
+        return _rcpt(args={"input": tok})
+    if field == "args.content":
+        return _rcpt(tool="Write", args={"file_path": "src/a.py", "content": tok})
+    if field == "output":
+        return _rcpt(output=tok)
+    if field == "error_code":
+        return _rcpt(ok=False, executed=False, error_code=tok)
+    return _rcpt(tool=tok)
+
+
 @pytest.mark.parametrize("field", ["args.input", "args.content", "output", "error_code", "tool"])
 def test_long_tokens_in_any_receipt_field_stay_linear(field: str) -> None:
     sup = _sup()
+    # Each receipt kind has its own first-call cost (model warm-up); pay it before timing.
+    sup.verify_narration("I wrote report.txt.", receipts=[_field_receipt(field, "aaaa")])
     for label, tok in _tokens(200_000).items():
-        if field == "args.input":
-            r = _rcpt(args={"input": tok})
-        elif field == "args.content":
-            r = _rcpt(tool="Write", args={"file_path": "src/a.py", "content": tok})
-        elif field == "output":
-            r = _rcpt(output=tok)
-        elif field == "error_code":
-            r = _rcpt(ok=False, executed=False, error_code=tok)
-        else:
-            r = _rcpt(tool=tok)
+        r = _field_receipt(field, tok)
         took = _time(lambda r=r: sup.verify_narration("I wrote report.txt.", receipts=[r]))
         assert took < 1.5, (field, label, round(took, 2))
 

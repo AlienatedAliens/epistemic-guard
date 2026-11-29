@@ -17,13 +17,28 @@ the old expression: a test compares the two on 60,000 random short strings, and 
 each). The golden 35 cases are unchanged. Tests: 200 KB tokens of eleven shapes in `args`, `output`,
 `error_code` and `tool` each stay under 1.5 s, and 2 MB under 5 s.
 
-**Still quadratic, not fixed here.** A long token in the NARRATION text (the model's own words, not a
-receipt) is still slow. Measured with 20 KB: `a-` repeated took about 6.5 s, `a.` repeated 1.2 s, a long JSON
-string 3.7 s. The causes are three more expressions that restart inside a run of name characters
-(`_TAINT_TARGET_RE`, `_EMAIL_ADDR_RE`, the target finder in `_receipt_supports_clause`) and the clause
-splitter in `hazard.py`. Their match boundaries matter, not just a yes or no, so a safe rewrite needs its own
-change and equivalence test. Receipt fields (args, output, error code, tool name, endpoint) with 100 KB tokens
-of 25 shapes, across seven tool names and six narrations, all finished in under 1 s after this fix.
+**Note on the check.** The URL-scheme loop in `_value_names_a_target` is redundant: any `x://y` already
+matches the first expression. It is kept as written and cannot change the result.
+
+**Still quadratic, not fixed here: long tokens in the narration, and two opt-in paths.** The fix above is
+for receipt fields. A long unbroken token in the NARRATION text (the model's own words) is still quadratic.
+Measured with no models, narration "I wrote TOKEN." and one receipt: `a-` repeated took 0.63 s at 5 KB, 2.6 s
+at 10 KB, 9.2 s at 20 KB, 60.6 s at 50 KB and 242 s at 100 KB; `a.` repeated 1.1 s at 20 KB; a JSON string
+3.8 s at 20 KB and 21.5 s at 50 KB. Base64, minified JSON, prose and URLs stay under 0.03 s at 20 KB. The
+dominant cost differs by shape. For hyphenated tokens it is `_DESTRUCTIVE_CLAIM_PATTERNS` in
+`resolve_clause_claim_family` (0.875 s of 0.93 s at 8 KB). For dotted tokens it is the target finder in
+`_receipt_supports_clause`. For a long quoted string it is the clause splitter in `hazard.py`. The MCP
+`verify_narration` tool has no length cap, so one call with a 50 KB hyphenated or quoted blob can occupy the
+server for minutes, and a Stop hook would stall the same way. A safe fix (bounding whitespace-free runs before
+the claim and target expressions) changes verdicts for such inputs and needs its own change and equivalence
+test. It is planned for a later release, not promised. With options off, receipt fields (args, output, error
+code, tool name, endpoint) with 100 KB tokens of 25 shapes, across seven tool names and six narrations, all
+finished in under 1 s after this fix.
+
+Two opt-in paths have the same shape (`_TAINT_TARGET_RE` and `_EMAIL_ADDR_RE` run only with these flags, not
+on the default narration path): `flag_tainted_call_args=True` with an `a.` token in a read tool's output took
+2.7 s at 6 KB, 11.4 s at 12 KB and 45.3 s at 24 KB; `verify_output_values=True` with a user prompt took 1.3 to
+2.3 s at 24 KB.
 
 **Fixed: opening a new log from several workers at once could fail with `PermissionError` (Windows).** When
 two or more processes or threads opened a log whose `.lock` file did not exist yet, the one that wrote the
@@ -32,11 +47,12 @@ placeholder byte could be refused because another had already locked that byte, 
 retry worked. Found as an intermittent failure of `test_concurrent_opens_do_not_duplicate_carries`, which
 opens one new log from four threads. Measured before the fix: 55 failed opens in 4,000 trials of that test's
 scenario, and 242 in 3,000 trials of eight threads taking the lock of a new file; the same stress with three
-real processes did not fail in 400 trials. After the fix the placeholder write is skipped when refused (the
+real processes failed rarely too (on 0.7.2: 1 `PermissionError` in 400 trials, 1,200 opens, then 0 in 3,000 trials). After the fix the placeholder write is skipped when refused (the
 lock does not need the byte), and the same two stress runs had 0 failures in 4,000 and 3,000 trials; the new
 regression test runs 600 trials of eight threads, and a second, deterministic test holds the byte lock first. The code is unchanged
 since 0.5.0, so every release with multi-worker locking has it. It cannot occur on Linux or macOS, where
-`flock` does not conflict with writes. I did not see a duplicate carry or a lost key in any run; the earlier
+`flock` does not conflict with writes. On POSIX a failed placeholder write (for example disk full) is now
+swallowed where it used to raise; locking itself is unchanged. I did not see a duplicate carry or a lost key in any run; the earlier
 suspicion of a real duplicate-carry race is not supported by these runs.
 
 ## 0.7.2 (2026-11-29)
