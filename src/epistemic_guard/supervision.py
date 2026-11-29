@@ -2539,6 +2539,9 @@ class ReceiptSupervisor:
         `record_groundings=True` (or the constructor default) fills `verdict.claim_groundings`: for
         each supported claim clause, the receipts that grounded it and the weakest evidence tier.
         It is a record only; it never changes `is_valid` or `verdict_status`.
+        A narration flagged by a whole-narration check keeps the entries of its accepted clauses,
+        marked `flagged_by_check`: read `claim_groundings` together with `is_valid` and
+        `unsupported_spans`.
 
         In multi-turn sessions, pass current-turn receipts in `receipts` and earlier
         session receipts in `prior_receipts` so succeeded prior edits can ground
