@@ -18,6 +18,7 @@ from epistemic_guard.mcp_proxy import (
     make_intent_args,
     verify_receipt_log_file,
 )
+from epistemic_guard.provenance import SignerFactory
 from epistemic_guard.schemas import ToolReceipt, is_proxy_bookkeeping_receipt
 from epistemic_guard.store import MerkleReceiptLog
 
@@ -209,7 +210,7 @@ def test_carried_entries_are_bookkeeping_not_tool_calls(tmp_path: Path) -> None:
 
 
 def test_growth_is_one_carry_per_completed_key_per_rotation(tmp_path: Path) -> None:
-    signer = _writer(tmp_path / "x.jsonl").__dict__["_signer"]
+    signer = _signer()
     w0 = ReceiptLogWriter(tmp_path / "g0.jsonl", signer, session_id="s")
     for k in range(5):
         w0.append(
@@ -254,7 +255,7 @@ def _seed_log(path: Path, signer: object, n_done: int = 5, n_open: int = 1) -> R
 
 
 def _signer() -> object:
-    return _writer(Path("unused.jsonl")).__dict__["_signer"]
+    return SignerFactory.from_master_key(b"f" * 32).tool_verified()
 
 
 def test_interrupted_carry_batch_is_refused_as_predecessor_at_every_position(
