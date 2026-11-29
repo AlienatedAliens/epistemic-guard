@@ -821,19 +821,6 @@ class ClaimPartGrounding(BaseModel):
     match_ambiguous: bool = False
 
 
-class ClaimTestsProvenance(BaseModel):
-    """Flag on a 'tests pass' claim grounded by a test-run receipt. A heuristic flag, never a
-    judgment: it does not affect `is_valid` or `verdict_status`.
-    """
-
-    # "agent_written_test_files" or "no_test_file_writes_seen_in_path_args" (not a clean bill)
-    status: str
-    test_run_call_id: str = ""
-    agent_written_files: list[str] = Field(default_factory=list)
-    agent_written_file_count: int = 0  # total; `agent_written_files` lists at most 50
-    write_call_ids: list[str] = Field(default_factory=list)
-
-
 class ClaimGrounding(BaseModel):
     """Which receipts grounded one SUPPORTED claim clause (0.7.0, opt-in `record_groundings`)."""
 
@@ -856,7 +843,6 @@ class ClaimGrounding(BaseModel):
     # flagged the narration even though this clause itself was accepted: read it together with
     # `is_valid` and `unsupported_spans`.
     flagged_by_check: bool = False
-    tests_provenance: ClaimTestsProvenance | None = None
 
 
 class SupervisionVerdict(BaseModel):

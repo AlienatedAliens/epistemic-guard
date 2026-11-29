@@ -1,5 +1,5 @@
 """Claim-to-receipt grounding records (0.7.0): evidence-tier order, weakest-link combination, the
-declared-independence check and the tests-provenance flag.
+declared-independence check.
 
 Everything here is a RECORD derived after the supervisor has decided a clause is supported.
 Nothing in this module can change `is_valid` or `verdict_status`. Pure functions over
@@ -26,7 +26,6 @@ from collections.abc import Mapping, Sequence
 from epistemic_guard.schemas import (
     ClaimGrounding,
     ClaimPartGrounding,
-    ClaimTestsProvenance,
     GroundingReceiptRef,
     ToolReceipt,
 )
@@ -200,7 +199,6 @@ def build_claim_grounding(
     end_char: int,
     claimed_family: str,
     parts: Sequence[PartInput],
-    tests_provenance: ClaimTestsProvenance | None = None,
     order: Mapping[str, int] | None = None,
     current: frozenset[str] | None = None,
 ) -> ClaimGrounding:
@@ -239,5 +237,4 @@ def build_claim_grounding(
         weakest_basis_status=w_status,
         weakest_basis_note=w_note,
         match_ambiguous=any(bp.match_ambiguous for bp in built),
-        tests_provenance=tests_provenance,
     )

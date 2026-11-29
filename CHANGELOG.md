@@ -33,8 +33,8 @@ classifier, the taint matcher or the CLI. No performance or accuracy figures; th
 ### Opt-in: `record_groundings`
 - **Claim-to-receipt link.** `ReceiptSupervisor(record_groundings=True)` or
   `verify_narration(..., record_groundings=True)` fills `verdict.claim_groundings`: one `ClaimGrounding` per
-  prose clause that the clause check accepted AND that was classified into a claim family (plus plain
-  "tests pass" clauses, below). It carries the clause text and offsets, the claim family, and per part the
+  prose clause that the clause check accepted AND that was classified into a claim family.
+  It carries the clause text and offsets, the claim family, and per part the
   `call_id`, tool, `endpoint_id`, tier and declaration status of each receipt. Clauses the clause check
   rejected get no entry. Accepted clauses with no claim family get none either (on the deterministic path
   that includes most read claims such as "I read notes.txt."), so a missing entry means "not recorded", not
@@ -62,51 +62,6 @@ classifier, the taint matcher or the CLI. No performance or accuracy figures; th
 - **Tier order, weakest first** (a convention chosen here, documented in `epistemic_guard.grounding`, not a
   measured quantity): `effect_contradicted`, `attempted`, `probe_unobservable`, `untiered` (the receipt carries
   no tier), `server_reported`, `independently_verified`. Unknown tier strings rank as `untiered`.
-- **Tests-provenance flag** (`tests_provenance`; a flag, never a judge; it cannot change `is_valid` or
-  `verdict_status`). Code and tests live in `epistemic_guard.tests_provenance` and
-  `tests/test_v070_tests_provenance.py`, so the step can be dropped on its own. It is set when a "tests pass"
-  clause is grounded by a PASSING test-run receipt, and for an accepted "tests pass" clause that has no claim
-  family (claim family `CLAIM_TESTS_PASS`, deterministic path). On the model path the plain clause "All tests
-  pass." is rejected by the 0.6.9 clause check and gets no entry, so the flag's absence says nothing.
-  - *What is a claim.* Negated ("do not pass"), interrogative ("Do the tests pass?"), conditional ("if the
-    tests pass") and intent ("make the tests pass", "I will ...") clauses are skipped. This is a regex
-    heuristic: it misses some phrasings and accepts some odd ones.
-  - *What is a test run.* A receipt from an execution-type tool (name contains bash, shell, sh, exec, run,
-    terminal, command, cmd, powershell, ...) whose command-bearing argument (`command`, `cmd`, `script`,
-    `args`, `argv`, `commandline`, `command_line`, `shell_command`, `bash_command`; free-text arguments such
-    as `description` are never read) starts a test runner at a command position: pytest, `python -m pytest`,
-    unittest, jest, vitest, mocha, rspec, phpunit, tox, ctest, `npm|yarn|pnpm [run] test`, `go test`,
-    `cargo test`, `mvn test`, `gradle test`, `dotnet test`, `make test`. Comments, newlines, `&& || ; |`,
-    `bash -c "..."`, leading env assignments (`CI=1`) and wrappers (`timeout 60`, `env`, `time`, `nice`,
-    `sudo`, `uv run`, `poetry run`, `npx`) are looked through. A file write or git commit is never a test
-    run. `pip install pytest` and `cat pytest.ini` are not. A run whose output shows a failure (a non-zero
-    count of failed or errors, FAILED, FAIL, ERROR, a traceback, a non-zero exit status) or whose receipt is
-    not `ok` is not a passing run. Not recognised: other launchers and wrappers, runners not listed, a
-    runner called through a script or Makefile target other than `test`, and output that reports failure
-    without those markers.
-  - *Statuses.* `agent_written_test_files`: the scope is readable and an earlier succeeded write-like
-    receipt (a tool name containing write, create, edit, multiedit, patch, save, replace, append, apply,
-    move or rename, camelCase and dotted names included) had a test-like path argument (`path`, `file_path`,
-    `dest`, `destination`, `target`, `uri`, ...; `test_*.py`, `*_test.go`, `*.spec.ts`, `tests/...`,
-    `conftest.py`, `tests.py`, `*Tests.cs`) in it. `scope_unknown_agent_wrote_files`: the scope cannot be
-    read and the agent wrote a test-like file earlier. `no_test_file_writes_seen_in_path_args`: nothing in
-    a readable scope; **not a clean bill**.
-  - *Scope.* Readable only for ONE simple pytest command (`pytest`, `py.test`, `python -m pytest`, after
-    env assignments or wrappers) whose arguments are harmless flags (`-q`, `-v`, `-x`, `-s`, `--tb=...`) and
-    plain relative file or directory paths: no path means the whole tree, files narrow to those files,
-    directories to everything under them. Everything else is unknown scope and is reported as
-    `scope_unknown_agent_wrote_files` when the agent wrote a test-like file earlier: `.`, `..`, globs,
-    variables, `@argfiles`, `~`, absolute paths, `-k`, `-m`, `--ignore`, `--deselect` and any other option,
-    several commands, redirections, `cd`, and every other runner. An agent-written `conftest.py` is in scope
-    of every pytest run, whatever directory it is in.
-  - *Limits.* Files written through a shell (`echo > test_x.py`, `sed -i`), by a patch tool with no path
-    argument, before the receipt list begins, or with a name the patterns do not recognise
-    (`checks/verify_app.py`) are not seen, so "none seen" never proves the tests were not written by the
-    agent; `latest_test.txt` matches by accident; "earlier" is list position, not time. `agent_written_files`
-    lists at most 50 paths (`agent_written_file_count` is the total). With the opt-in on, the write index is
-    built once per verdict; a known-scope run is scanned against every earlier test-like write, so many
-    narrow runs that match nothing cost time proportional to runs times writes.
-
 ### Opt-in: declared independence basis
 - `ToolReceipt.independence_basis` (`IndependenceBasis`: `controlled_by`, `observed`, `independent_of`) lets a
   deployer declare why an observation does not rest on the tool server's own report. Nothing sets it for you;
@@ -142,12 +97,13 @@ classifier, the taint matcher or the CLI. No performance or accuracy figures; th
    does not say it is an operator's attestation.
 7. Receipts with no `endpoint_id` are pooled into one unknown source (so library-built receipts never look
    independent), at the price of under-counting sources when they really are separate.
-8. The status `no_test_file_writes_seen_in_path_args` names what was checked rather than "none written".
-9. Hiding empty fields uses a custom serialiser (and a schema override), not always-present keys with a
+8. Hiding empty fields uses a custom serialiser (and a schema override), not always-present keys with a
    documented format change.
-10. `_receipt_supports_clause` gained a keyword that `verify_narration` always passes.
+9. `_receipt_supports_clause` gained a keyword that `verify_narration` always passes.
 
 ### Not in this release
+- The tests-provenance flag (step 2c) was built and reviewed but is held back for a later release.
+
 - No disputed state, no human-refusal state, no change to any verdict status. No CLI flag or MCP tool
   parameter exposes `record_groundings` yet. `pyproject.toml` and the other version strings stay at 0.6.9
   until release.
