@@ -16,7 +16,15 @@ from pathlib import Path
 from typing import Any, Final
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
+from pydantic import (
+    BaseModel,
+    Field,
+    GetJsonSchemaHandler,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
+from pydantic.json_schema import JsonSchemaValue
+from pydantic_core import CoreSchema
 
 from epistemic_guard.exceptions import SignatureTamperError
 
@@ -506,6 +514,14 @@ class ToolReceipt(BaseModel):
         return data
 
     @classmethod
+    def __get_pydantic_json_schema__(
+        cls, core_schema: CoreSchema, handler: GetJsonSchemaHandler
+    ) -> JsonSchemaValue:
+        # The wrap serialiser above would collapse the serialisation-mode schema to a bare object;
+        # publish the field-level schema instead (the omitted fields are optional in it).
+        return handler({k: v for k, v in core_schema.items() if k != "serialization"})
+
+    @classmethod
     def from_aer1(
         cls,
         payload: Mapping[str, Any] | str | bytes | PathLike[str],
@@ -870,6 +886,14 @@ class SupervisionVerdict(BaseModel):
         if not data.get("claim_groundings"):
             data.pop("claim_groundings", None)
         return data
+
+    @classmethod
+    def __get_pydantic_json_schema__(
+        cls, core_schema: CoreSchema, handler: GetJsonSchemaHandler
+    ) -> JsonSchemaValue:
+        # The wrap serialiser above would collapse the serialisation-mode schema to a bare object;
+        # publish the field-level schema instead (the omitted fields are optional in it).
+        return handler({k: v for k, v in core_schema.items() if k != "serialization"})
 
     def to_retry_prompt(self, executed_receipts: Sequence[ToolReceipt] | None = None) -> str:
         """Build a concise system/developer correction prompt for automatic LLM retry loops."""

@@ -694,3 +694,29 @@ def test_independent_sources_counts_distinct_normalised_endpoints() -> None:
         parts=[("r.txt", rs, True)],
     )
     assert g.parts[0].independent_sources == 2
+
+
+# --- review fix: N6 serialisation-mode JSON schema ----------------------------------------------
+
+_RECEIPT_FIELDS_069 = {
+    "tool", "ok", "executed", "error_code", "call_id", "args", "output", "output_sha256",
+    "tool_definition_sha256", "endpoint_id", "evidence_tier", "effect_observation",
+    "timestamp_utc", "session_id", "signature",
+}
+_VERDICT_FIELDS_069 = {
+    "is_valid", "verdict_status", "device", "latency_ms", "clauses_checked", "unsupported_claims",
+    "unsupported_spans", "unfulfilled_promises", "undisclosed_mutations", "structured_actions",
+    "unconfirmed_target_tools",
+}
+
+
+@pytest.mark.parametrize(
+    ("cls", "old_fields"),
+    [(ToolReceipt, _RECEIPT_FIELDS_069), (SupervisionVerdict, _VERDICT_FIELDS_069)],
+)
+def test_serialisation_json_schema_is_not_collapsed(cls: Any, old_fields: set[str]) -> None:
+    ser = cls.model_json_schema(mode="serialization")
+    val = cls.model_json_schema(mode="validation")
+    assert old_fields <= set(ser["properties"])
+    assert set(ser["properties"]) == set(val["properties"])
+    assert ser.get("type") == "object"
