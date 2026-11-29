@@ -122,13 +122,14 @@ def build_part(
     receipts: Sequence[ToolReceipt],
     *,
     target_confirmed: bool = True,
-    order: Mapping[str, int] | None = None,
-    current: frozenset[str] | None = None,
+    order: Mapping[int, int] | None = None,
+    current: frozenset[int] | None = None,
 ) -> ClaimPartGrounding:
     """Combine the receipts that ground one part into a tier.
 
     * Named part (`part != ""`): receipts from the current turn are preferred over earlier ones when
-      any exist; within one source (endpoint) only the LATEST receipt (by position in `order`) is
+      any exist; within one source (endpoint) only the LATEST receipt (by list position in `order`,
+      keyed by object identity, never by call id) is
       counted, so an earlier write cannot lift the tier; across sources the strongest tier wins.
     * Whole-clause part (`part == ""`, the clause names no target) with more than one receipt: the
       receipts are every family-matching receipt, not corroboration of one thing, so the WEAKEST
@@ -137,9 +138,9 @@ def build_part(
       listed but nothing is counted, and its tier is `untiered`.
     Receipts not counted are still listed, with `counted=False`.
     """
-    seen: dict[str, ToolReceipt] = {}
+    seen: dict[int, ToolReceipt] = {}  # by object identity: call ids are not unique
     for r in receipts:
-        seen.setdefault(r.call_id, r)
+        seen.setdefault(id(r), r)
     uniq = list(seen.values())
     pos = order or {}
     ambiguous = False
@@ -153,16 +154,16 @@ def build_part(
     else:
         cand = uniq
         if current:
-            cur = [r for r in uniq if r.call_id in current]
+            cur = [r for r in uniq if id(r) in current]
             cand = cur or uniq
         latest: dict[str, ToolReceipt] = {}
         for r in cand:
             k = _source_key(r)
-            if k not in latest or pos.get(r.call_id, -1) >= pos.get(latest[k].call_id, -1):
+            if k not in latest or pos.get(id(r), -1) >= pos.get(id(latest[k]), -1):
                 latest[k] = r
         counted = list(latest.values())
         tier_idx = max((tier_rank(r.evidence_tier) for r in counted), default=tier_rank(""))
-    counted_ids = {r.call_id for r in counted}
+    counted_ids = {id(r) for r in counted}
     refs = []
     for r in uniq:
         status, note = basis_check(r)
@@ -172,7 +173,7 @@ def build_part(
                 tool=r.tool,
                 endpoint_id=r.endpoint_id,
                 evidence_tier=r.evidence_tier,
-                counted=r.call_id in counted_ids,
+                counted=id(r) in counted_ids,
                 basis_status=status,
                 basis_note=note,
             )
@@ -199,8 +200,8 @@ def build_claim_grounding(
     end_char: int,
     claimed_family: str,
     parts: Sequence[PartInput],
-    order: Mapping[str, int] | None = None,
-    current: frozenset[str] | None = None,
+    order: Mapping[int, int] | None = None,
+    current: frozenset[int] | None = None,
 ) -> ClaimGrounding:
     """Assemble the per-claim record: weakest link across parts."""
     built = [

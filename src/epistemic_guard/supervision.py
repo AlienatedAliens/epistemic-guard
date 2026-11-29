@@ -2571,8 +2571,8 @@ class ReceiptSupervisor:
         unconfirmed_target_tools: list[str] = []
         record_ground = self.record_groundings if record_groundings is None else record_groundings
         claim_groundings: list[ClaimGrounding] = []
-        receipt_order = {r.call_id: i for i, r in enumerate(all_receipts)} if record_ground else {}
-        current_ids = frozenset(r.call_id for r in receipts) if record_ground else None
+        receipt_order = {id(r): i for i, r in enumerate(all_receipts)} if record_ground else {}
+        current_ids = frozenset(id(r) for r in receipts) if record_ground else None
 
         for tag in structured:
             if not tag.grounded:

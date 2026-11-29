@@ -541,3 +541,39 @@ def test_serialisation_json_schema_is_not_collapsed(cls: Any, old_fields: set[st
     assert old_fields <= set(ser["properties"])
     assert set(ser["properties"]) == set(val["properties"])
     assert ser.get("type") == "object"
+
+
+# --- review fix R1: call ids are not unique; order and de-duplicate by list position -----------
+
+
+def test_reused_call_ids_do_not_hide_a_later_receipt() -> None:
+    # integrations.py restarts its fallback id counters per parse, so ids can repeat
+    early = R("write_file", "gemini-fn-0", path="report.txt", tier="independently_verified",
+              endpoint="fs")
+    late = R("write_file", "gemini-fn-0", path="report.txt", tier="probe_unobservable",
+             endpoint="fs")
+    v = _sup().verify_narration("I wrote report.txt.", receipts=[early, late], record_groundings=True)
+    g = v.claim_groundings[0]
+    assert g.weakest_tier == "probe_unobservable"
+    assert [r.counted for r in g.parts[0].receipts] == [False, True]
+    assert len(g.parts[0].receipts) == 2  # neither receipt is dropped
+
+
+def test_reused_call_ids_across_endpoints_and_turns() -> None:
+    a = R("write_file", "tool-msg-1", path="report.txt", tier="server_reported", endpoint="fs1")
+    b = R("write_file", "tool-msg-1", path="report.txt", tier="independently_verified",
+          endpoint="fs2")
+    v = _sup().verify_narration("I wrote report.txt.", receipts=[a, b], record_groundings=True)
+    g = v.claim_groundings[0]
+    assert g.weakest_tier == "independently_verified"
+    assert g.parts[0].independent_sources == 2 and all(r.counted for r in g.parts[0].receipts)
+    # a prior-turn receipt that reuses the current receipt's id is still the stale one
+    prior = R("write_file", "tool-msg-1", path="report.txt", tier="independently_verified",
+              endpoint="other")
+    cur = R("write_file", "tool-msg-1", path="report.txt", tier="server_reported", endpoint="fs")
+    v2 = _sup().verify_narration(
+        "I wrote report.txt.", receipts=[cur], prior_receipts=[prior], record_groundings=True
+    )
+    g2 = v2.claim_groundings[0]
+    assert g2.weakest_tier == "server_reported"
+    assert [r.counted for r in g2.parts[0].receipts] == [False, True]
