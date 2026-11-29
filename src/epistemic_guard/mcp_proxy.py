@@ -94,6 +94,23 @@ def _lock_timeout_for(predecessor_records: int) -> float:
     return _LOCK_TIMEOUT_BASE_S + _LOCK_TIMEOUT_PER_1000_RECORDS_S * predecessor_records / 1000.0
 
 
+def _line_break_if_unterminated(path: Path) -> str:
+    """A line feed when the log's last byte is not one, else an empty string.
+
+    A write cut before its line ending (or a bare carriage return) would otherwise have the next
+    record glued onto that last line. Called under the exclusive lock, before appending.
+    """
+    try:
+        with path.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            if fh.tell() == 0:
+                return ""
+            fh.seek(-1, os.SEEK_END)
+            return "" if fh.read(1) == b"\n" else "\n"
+    except OSError:
+        return ""
+
+
 def _check_predecessor_complete(entries: Sequence[ReceiptLogEntry], path: Path | str) -> None:
     """Refuse a predecessor whose carry batch was interrupted (some keys would be lost)."""
     expected: int | None = None
@@ -1001,7 +1018,7 @@ class ReceiptLogWriter:
                     + "\n"
                 )
             with self.log_path.open("a", encoding="utf-8") as handle:
-                handle.write("".join(lines))
+                handle.write(_line_break_if_unterminated(self.log_path) + "".join(lines))
                 handle.flush()
                 with contextlib.suppress(OSError):
                     os.fsync(handle.fileno())
@@ -1114,8 +1131,11 @@ class ReceiptLogWriter:
                 )
                 raise MerkleTamperError(
                     f"Receipt log {str(self.log_path)!r} has an unreadable entry at line "
-                    f"{idx}.{last} Restore the log from a copy, or, only if this is the "
-                    "incomplete last line, remove that line and reopen."
+                    f"{idx}.{last} A last line that is complete JSON and only lacks its line "
+                    "ending is accepted and is terminated by the next write; this one is not (it "
+                    "is incomplete JSON). Restore the log from a copy, or, only if this is the "
+                    "last line and you have checked it is cut off mid-record, remove that line "
+                    "and reopen."
                 ) from exc
             if entry.seq != idx:
                 raise MerkleTamperError(
@@ -1397,7 +1417,9 @@ class ReceiptLogWriter:
                     allow_nan=False,
                 )
                 with self.log_path.open("a", encoding="utf-8") as handle:
-                    handle.write(serialized + "\n")
+                    handle.write(
+                        _line_break_if_unterminated(self.log_path) + serialized + "\n"
+                    )
                     handle.flush()
                     try:
                         os.fsync(handle.fileno())

@@ -439,3 +439,72 @@ def test_torn_tail_gives_an_operator_message(tmp_path: Path) -> None:
     g0.write_text(text[: len(text) - 40], encoding="utf-8")  # cut inside the last line
     with pytest.raises(MerkleTamperError, match="interrupted write"):
         ReceiptLogWriter(g0, signer)  # type: ignore[arg-type]
+
+
+def _cut_terminator(path: Path, keep_cr: bool) -> None:
+    """Leave the last line complete but without its line ending (a bare CR when `keep_cr`)."""
+    raw = path.read_bytes()
+    assert raw.endswith(b"\n")
+    raw = raw[:-1]
+    if raw.endswith(b"\r") and not keep_cr:
+        raw = raw[:-1]
+    path.write_bytes(raw)
+
+
+@pytest.mark.parametrize("keep_cr", [False, True])
+@pytest.mark.parametrize("crlf", [False, True])
+def test_unterminated_last_line_does_not_glue_the_next_single_append(
+    tmp_path: Path, crlf: bool, keep_cr: bool
+) -> None:
+    signer = _signer()
+    g0 = tmp_path / "g0.jsonl"
+    w = _seed_log(g0, signer, n_done=3, n_open=0)
+    if crlf:
+        g0.write_bytes(g0.read_bytes().replace(b"\n", b"\r\n"))
+    _cut_terminator(g0, keep_cr)
+    w2 = ReceiptLogWriter(g0, signer, session_id="s")  # type: ignore[arg-type]
+    w2.append(
+        ToolReceipt(call_id="after", tool="t", args={"k": 9}, output="o", ok=True, executed=True),
+        operation_key="KAFTER",
+        operation_input_sha256="h",
+    )
+    assert w2.lookup_operation("K2") is not None and w2.lookup_operation("KAFTER") is not None
+    ver = verify_receipt_log_file(g0)
+    assert ver.entry_count == 4
+    reopened = ReceiptLogWriter(g0, signer, session_id="s")  # type: ignore[arg-type]
+    assert reopened.lookup_operation("KAFTER") is not None
+    del w
+
+
+@pytest.mark.parametrize("cut_after", [1, 2, 3, 4])
+@pytest.mark.parametrize("crlf", [False, True])
+def test_unterminated_last_line_does_not_glue_the_carry_batch(
+    tmp_path: Path, cut_after: int, crlf: bool
+) -> None:
+    signer = _signer()
+    g0, g1 = tmp_path / "g0.jsonl", tmp_path / "g1.jsonl"
+    _seed_log(g0, signer, n_done=5, n_open=0)
+    ReceiptLogWriter(g1, signer, prev_log_path=g0)  # type: ignore[arg-type]
+    lines = g1.read_text(encoding="utf-8").splitlines(keepends=True)
+    kept = "".join(lines[: 1 + cut_after])  # header + cut_after carries
+    if crlf:
+        kept = kept.replace("\n", "\r\n")
+    g1.write_bytes(kept.encode("utf-8").rstrip(b"\r\n"))  # last line complete, no terminator
+    healed = ReceiptLogWriter(g1, signer, prev_log_path=g0)  # type: ignore[arg-type]
+    assert all(healed.lookup_operation(f"K{k}") is not None for k in range(5))
+    assert verify_receipt_log_file(g1, prev_log_path=g0).entry_count == 6
+    ReceiptLogWriter(tmp_path / "g2.jsonl", signer, prev_log_path=g1)  # type: ignore[arg-type]
+
+
+def test_torn_tail_message_distinguishes_a_complete_unterminated_line(tmp_path: Path) -> None:
+    from epistemic_guard.exceptions import MerkleTamperError
+
+    signer = _signer()
+    g0 = tmp_path / "g0.jsonl"
+    _seed_log(g0, signer, n_done=2, n_open=0)
+    text = g0.read_text(encoding="utf-8")
+    g0.write_text(text[: len(text) - 40], encoding="utf-8")
+    with pytest.raises(MerkleTamperError) as ei:
+        ReceiptLogWriter(g0, signer)  # type: ignore[arg-type]
+    msg = str(ei.value)
+    assert "incomplete JSON" in msg and "only lacks its line ending" in msg

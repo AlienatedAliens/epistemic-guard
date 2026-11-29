@@ -44,12 +44,19 @@ one locked write with one fsync (best effort: an fsync error is ignored, as for 
 from losing keys quietly:
 - A log opened as `--prev-log` whose batch is incomplete (fewer carries after the header than it announces, or
   carries without a header) is refused, and the message says to reopen it with its own `--prev-log`. That
-  reopen writes only the missing carries and heals it.
+  reopen writes only the missing carries and heals it. With no header the message reads "found 0 of an
+  unrecorded number of carried records".
 - A log that announces more carries than it holds, opened WITHOUT `--prev-log`, is refused with a message to
   reopen it with the same `--prev-log` (0.7.0 and earlier opened it silently and then forwarded retried keys).
-- An unreadable entry (for example a write cut off in the middle of the last line) gives an operator message that
-  says what to restore, instead of a raw parser error; removing the incomplete last line is the only edit it
-  suggests.
+- An unreadable entry in the log being opened as the active log (for example a write cut off in the middle of the
+  last line) gives an operator message that says what to restore; removing the incomplete last line is the only
+  edit it suggests, and it says a last line that is complete but only lacks its line ending is not that case.
+  Where this does not apply: `verify-log` and a torn log passed as `--prev-log` still report `Malformed receipt
+  log entry at line N` with the parser's detail, and a tail that is not valid UTF-8 still raises
+  `UnicodeDecodeError`.
+- A write cut exactly before the line ending (on Windows possibly leaving a bare carriage return) used to make the
+  next write glue onto that line, so the log failed to reopen and the writer reported tampering. Both write paths
+  now add the missing line break first, under the lock.
 Logs with no carry batch at all, including every log written before 0.7.1, are accepted as before. A rotated log
 written by 0.7.0 that holds an `intent-carry-` record and no header is healed by restarting it under 0.7.1 with
 its same `--log` and `--prev-log`: the header counts only the records written after it, so the older
@@ -60,8 +67,9 @@ one `--log`) take the exclusive file lock, re-read the log and write only what i
 duplicated. The lock wait grows with the size of the predecessor (10 s plus 5 s per 1,000 records), because the
 worker that writes the batch holds the lock throughout: with 45,000 carried keys and 3 processes opening one new
 log, all three succeeded after 17.9 s, 27.8 s and 37.5 s (one run; with the previous fixed 10 s wait two of
-three failed). A running proxy that waits on the same log for a normal append during another worker's rotation
-uses the same, longer wait. A failed batch write rolls the in-memory log back once, not entry by entry.
+three failed). A writer opened with `--prev-log` uses that longer wait for every lock it takes. A writer opened
+WITHOUT `--prev-log` (for example `resolve-intent`, or the hook writer) keeps the 10 s wait, so it can time out
+while another process is writing a huge batch; it fails closed (nothing is written) and a retry works. A failed batch write rolls the in-memory log back once, not entry by entry.
 
 **Cost.** Each rotation adds one entry per completed key in the whole chain, plus the header, so a log's size
 and open time follow the number of distinct keys ever seen, not the current period's traffic. There is no
