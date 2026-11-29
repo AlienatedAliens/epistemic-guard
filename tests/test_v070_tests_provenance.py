@@ -194,3 +194,157 @@ def test_tests_flag_present_for_plain_tests_pass_claim_on_the_deterministic_path
             assert not v.claim_groundings or not flagged
 
 
+
+
+# --- round 2 ------------------------------------------------------------------------------------
+
+import time  # noqa: E402
+
+from epistemic_guard.tests_provenance import (  # noqa: E402
+    MAX_LISTED_FILES,
+    WriteIndex,
+    is_passing_test_run,
+    is_test_run,
+    is_tests_pass_claim,
+)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "pytest .", "pytest ..", "pytest tests/test_*.py", "pytest tests/*", "pytest /repo/tests",
+        "pytest @args.txt", "pytest ${D}/test_x.py", "pytest $D", "pytest ~/proj/tests",
+        "pytest C:/repo/tests", "pytest tests/test_app.py::test_a[1]", "pytest ./", "pytest %D%",
+    ],
+)
+def test_item1_dot_glob_variable_argfile_absolute_are_unknown_scope(cmd: str) -> None:
+    tp = _prov(cmd, "tests/test_app.py")
+    assert tp is not None and tp.status == "scope_unknown_agent_wrote_files", cmd
+
+
+def test_item1_conftest_is_in_scope_of_every_pytest_run() -> None:
+    for cmd in ("pytest tests/unit", "pytest tests/test_other.py", "pytest -q"):
+        tp = _prov(cmd, "conftest.py")
+        assert tp is not None and tp.status == "agent_written_test_files", cmd
+        assert tp.agent_written_files == ["conftest.py"]
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        ".venv/bin/pytest -q", ".venv\\Scripts\\pytest.exe -q", "PYTHONPATH=src pytest -q",
+        "CI=1 PYTHONPATH=src pytest tests", "timeout 60 pytest -q", "  pytest -q",
+        "\n\npytest -q", "cd app\npytest -q", 'bash -lc "pytest -q"', "bash -c 'cd x && pytest'",
+        "npx jest", "npx vitest run", "time pytest", "env FOO=1 pytest", "uv run pytest -q",
+        "python3 -m pytest -q", "python -m unittest", "npm run test", "make test",
+        'sh -c "timeout 5 pytest"',
+    ],
+)
+def test_item2_command_position_forms_are_recognised(cmd: str) -> None:
+    run = R("bash", "run", command=cmd)
+    assert is_test_run(run), cmd
+    tp = flag_test_provenance([run], [R("write_file", "w", path="tests/test_a.py"), run])
+    assert tp is not None and tp.status != "no_test_file_writes_seen_in_path_args", cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    ["pip install pytest", "cat pytest.ini", "echo pytest", "git commit -m pytest", "ls tests"],
+)
+def test_item2_non_runs_are_not_test_runs(cmd: str) -> None:
+    assert not is_test_run(R("bash", "run", command=cmd))
+
+
+@pytest.mark.parametrize(
+    "narration",
+    [
+        "The tests do not pass.", "Do the tests pass?", "No tests pass yet.",
+        "I will make the tests pass.", "The tests failed.", "The tests aren't passing.",
+        "If the tests pass I will merge.",
+    ],
+)
+def test_item3_negated_and_interrogative_clauses_are_not_claims(narration: str) -> None:
+    assert not is_tests_pass_claim(narration)
+    tw = R("write_file", "t1", path="tests/test_app.py", content="x")
+    run = R("bash", "s1", command="pytest -q", output="12 passed")
+    v = _sup().verify_narration(narration, receipts=[tw, run], record_groundings=True)
+    assert not any(g.claimed_family == "CLAIM_TESTS_PASS" for g in v.claim_groundings)
+
+
+@pytest.mark.parametrize(
+    "narration", ["All tests pass.", "The tests pass.", "The test suite is green."]
+)
+def test_item3_plain_claims_still_recognised(narration: str) -> None:
+    assert is_tests_pass_claim(narration)
+
+
+def test_item3_only_execution_tools_count_as_test_runs() -> None:
+    ci = R("write_file", "ci", path=".github/ci.yml", content="run: python -m pytest")
+    commit = R("git_commit", "gc", message="pytest", command="git commit -m pytest")
+    search = R("grep", "g", command="pytest", pattern="pytest")
+    for r in (ci, commit, search):
+        assert not is_test_run(r), r.tool
+    tw = R("write_file", "t1", path="tests/test_app.py", content="x")
+    v = _sup().verify_narration("All tests pass.", receipts=[tw, ci, commit], record_groundings=True)
+    assert not any(g.claimed_family == "CLAIM_TESTS_PASS" for g in v.claim_groundings)
+
+
+@pytest.mark.parametrize(
+    ("output", "passing"),
+    [
+        ("12 passed in 3.2s", True), ("0 failed, 12 passed", True),
+        ("test result: ok. 3 passed; 0 failed", True), ("Tests: 0 failed, 4 passed", True),
+        ("2 failed, 10 passed", False), ("FAILED tests/test_a.py::test_x", False),
+        ("1 error in 0.3s", False), ("Traceback (most recent call last):", False),
+        ("process exited with code 1", False), ("test result: FAILED. 0 passed; 1 failed", False),
+        ("FAIL pkg/foo 0.01s", False),
+    ],
+)
+def test_item3_failure_markers_make_a_run_not_passing(output: str, passing: bool) -> None:
+    assert is_passing_test_run(R("bash", "r", command="pytest -q", output=output)) is passing
+
+
+def test_item3_failing_run_does_not_ground_the_plain_claim() -> None:
+    tw = R("write_file", "t1", path="tests/test_app.py", content="x")
+    run = R("bash", "s1", command="pytest -q", output="2 failed, 10 passed")
+    v = _sup().verify_narration("All tests pass.", receipts=[tw, run], record_groundings=True)
+    assert not any(g.claimed_family == "CLAIM_TESTS_PASS" for g in v.claim_groundings)
+
+
+def test_item4_free_text_arguments_cannot_narrow_scope_or_fake_a_run() -> None:
+    tw = R("write_file", "t1", path="tests/test_app.py", content="x")
+    run = R("bash", "s1", command="pytest -q", description="pytest tests/test_other.py")
+    tp = flag_test_provenance([run], [tw, run])
+    assert tp is not None and tp.status == "agent_written_test_files"
+    assert not is_test_run(R("bash", "s2", command="ls", description="then run pytest -q"))
+    assert is_test_run(R("run", "s3", args="pytest -q"))  # `args` and `script` are command-bearing
+    assert is_test_run(R("exec", "s4", script="pytest -q"))
+
+
+def test_item5_opt_in_cost_is_linear_for_unknown_scope() -> None:
+    writes = [R("write_file", f"w{i}", path=f"tests/test_{i}.py", content="x") for i in range(1000)]
+    runs = [R("bash", f"r{i}", command="npm test", output="ok") for i in range(300)]
+    allr = [*writes, *runs]
+    t0 = time.perf_counter()
+    tp = flag_test_provenance(runs, allr, WriteIndex(allr))
+    elapsed = time.perf_counter() - t0
+    assert tp is not None and tp.status == "scope_unknown_agent_wrote_files"
+    assert tp.agent_written_file_count == 1000 and len(tp.agent_written_files) == MAX_LISTED_FILES
+    assert elapsed < 0.5  # about 1.9 s when it was quadratic; generous bound for slow machines
+    runs2 = [R("bash", f"q{i}", command="pytest other_dir/x.py", output="ok") for i in range(300)]
+    all2 = [*writes, *runs2]
+    t0 = time.perf_counter()
+    tp2 = flag_test_provenance(runs2, all2, WriteIndex(all2))
+    assert tp2 is not None and tp2.status == "no_test_file_writes_seen_in_path_args"
+    assert time.perf_counter() - t0 < 2.0
+
+
+def test_flag_still_never_changes_validity_across_commands() -> None:
+    for cmd in ["pytest .", "npm test", "pytest -k x", "pytest tests/", "bash -lc 'pytest'"]:
+        tw = R("write_file", "t1", path="tests/test_app.py", content="x")
+        run = R("bash", "s1", command=cmd, output="3 passed")
+        off = _sup().verify_narration("I ran the tests and they all pass.", receipts=[tw, run])
+        on = _sup().verify_narration(
+            "I ran the tests and they all pass.", receipts=[tw, run], record_groundings=True
+        )
+        assert (off.is_valid, off.verdict_status) == (on.is_valid, on.verdict_status), cmd

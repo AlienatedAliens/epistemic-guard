@@ -44,8 +44,9 @@ from epistemic_guard.schemas import (
     UnsupportedClaimSpan,
 )
 from epistemic_guard.tests_provenance import (
+    WriteIndex,
     flag_test_provenance,
-    is_test_run,
+    is_passing_test_run,
     is_tests_pass_claim,
 )
 
@@ -2578,6 +2579,7 @@ class ReceiptSupervisor:
         claim_groundings: list[ClaimGrounding] = []
         receipt_order = {r.call_id: i for i, r in enumerate(all_receipts)} if record_ground else {}
         current_ids = frozenset(r.call_id for r in receipts) if record_ground else None
+        tp_index = WriteIndex(all_receipts) if record_ground else None
 
         for tag in structured:
             if not tag.grounded:
@@ -2778,7 +2780,7 @@ class ReceiptSupervisor:
                 elif record_ground and grounded_parts:
                     tp = (
                         flag_test_provenance(
-                            [r for _p, rs, _c in grounded_parts for r in rs], all_receipts
+                            [r for _p, rs, _c in grounded_parts for r in rs], all_receipts, tp_index
                         )
                         if is_tests_pass_claim(cl_text)
                         else None
@@ -2798,7 +2800,7 @@ class ReceiptSupervisor:
             elif record_ground and is_tests_pass_claim(cl_text):
                 # A "tests pass" clause the claim check left without a family (the deterministic
                 # path often does): still record the test-run receipts and the provenance flag.
-                runs = [r for r in ok_receipts if is_test_run(r)]
+                runs = [r for r in ok_receipts if is_passing_test_run(r)]
                 if runs:
                     claim_groundings.append(
                         build_claim_grounding(
@@ -2807,7 +2809,7 @@ class ReceiptSupervisor:
                             end_char=base_char_offset + e_char,
                             claimed_family="CLAIM_TESTS_PASS",
                             parts=[("", runs, True)],
-                            tests_provenance=flag_test_provenance(runs, all_receipts),
+                            tests_provenance=flag_test_provenance(runs, all_receipts, tp_index),
                             order=receipt_order,
                             current=current_ids,
                         )

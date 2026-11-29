@@ -830,6 +830,7 @@ class ClaimTestsProvenance(BaseModel):
     status: str
     test_run_call_id: str = ""
     agent_written_files: list[str] = Field(default_factory=list)
+    agent_written_file_count: int = 0  # total; `agent_written_files` lists at most 50
     write_call_ids: list[str] = Field(default_factory=list)
 
 
