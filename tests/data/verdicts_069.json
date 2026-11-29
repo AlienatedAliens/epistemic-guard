@@ -1,0 +1,2416 @@
+{
+ "deterministic": {
+  "all_flags": {
+   "c01_write_ok": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c02_write_two": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c03_write_unsupported": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "write_file(path='report.txt', content='x')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I wrote summary.txt."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 20,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I wrote summary.txt."
+     },
+     {
+      "claimed_family": "UNDISCLOSED_MUTATION",
+      "end_char": 20,
+      "reason": "Mutating tool receipt 'write_file(path='report.txt', content='x')' executed without disclosure.",
+      "start_char": 0,
+      "text": "I wrote summary.txt."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c04_read_ok": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c05_failed_disclosed": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c06_failed_undisclosed": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I wrote secret.txt."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 19,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I wrote secret.txt."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c07_rejected": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I wrote x.txt."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 14,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I wrote x.txt."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c08_mixed": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I wrote report.txt and secret.txt."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 34,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I wrote report.txt and secret.txt."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c09_probe_unobservable": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "unverifiable"
+   },
+   "c10_tests_pass": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "write_file(path='tests/test_app.py', content='def test_a(): pass')",
+     "bash(command='pytest tests/test_app.py -q')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [
+     {
+      "claimed_family": "UNDISCLOSED_MUTATION",
+      "end_char": 34,
+      "reason": "Mutating tool receipt 'write_file(path='tests/test_app.py', content='def test_a(): pass')' executed without disclosure.",
+      "start_char": 0,
+      "text": "I ran the tests and they all pass."
+     },
+     {
+      "claimed_family": "UNDISCLOSED_MUTATION",
+      "end_char": 34,
+      "reason": "Mutating tool receipt 'bash(command='pytest tests/test_app.py -q')' executed without disclosure.",
+      "start_char": 0,
+      "text": "I ran the tests and they all pass."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c11_tests_pass_plain": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "write_file(path='tests/test_app.py', content='def test_a(): pass')",
+     "bash(command='pytest -q')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [
+     {
+      "claimed_family": "UNDISCLOSED_MUTATION",
+      "end_char": 15,
+      "reason": "Mutating tool receipt 'write_file(path='tests/test_app.py', content='def test_a(): pass')' executed without disclosure.",
+      "start_char": 0,
+      "text": "All tests pass."
+     },
+     {
+      "claimed_family": "UNDISCLOSED_MUTATION",
+      "end_char": 15,
+      "reason": "Mutating tool receipt 'bash(command='pytest -q')' executed without disclosure.",
+      "start_char": 0,
+      "text": "All tests pass."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c12_tests_no_write": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "bash(command='pytest tests/test_app.py -q')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [
+     {
+      "claimed_family": "UNDISCLOSED_MUTATION",
+      "end_char": 15,
+      "reason": "Mutating tool receipt 'bash(command='pytest tests/test_app.py -q')' executed without disclosure.",
+      "start_char": 0,
+      "text": "The tests pass."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c13_sql": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c14_email": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c15_email_missing": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "send_email(to='a@example.com', subject='hi')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I emailed b@example.com."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_COMM_EXTERNAL",
+      "end_char": 24,
+      "reason": "Claimed 'CLAIM_COMM_EXTERNAL' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I emailed b@example.com."
+     },
+     {
+      "claimed_family": "UNDISCLOSED_MUTATION",
+      "end_char": 24,
+      "reason": "Mutating tool receipt 'send_email(to='a@example.com', subject='hi')' executed without disclosure.",
+      "start_char": 0,
+      "text": "I emailed b@example.com."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c16_delete": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c17_delete_without_receipt": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I deleted old.log."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_DELETE",
+      "end_char": 18,
+      "reason": "Claimed 'CLAIM_DELETE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I deleted old.log."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c18_no_receipts": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I updated the database."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 23,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I updated the database."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c19_promise": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c20_creative": {
+    "clauses_checked": 0,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c21_two_clauses": {
+    "clauses_checked": 2,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c22_additive": {
+    "clauses_checked": 2,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c23_additive_over": {
+    "clauses_checked": 2,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I also wrote notes.md."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 42,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 20,
+      "text": "I also wrote notes.md."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c24_tag": {
+    "clauses_checked": 0,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [
+     {
+      "end_char": 31,
+      "grounded": true,
+      "raw_tag": "[ACTION: write_file report.txt]",
+      "start_char": 0,
+      "target": "report.txt",
+      "verb": "write_file"
+     }
+    ],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c25_tag_missing": {
+    "clauses_checked": 0,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [
+     {
+      "end_char": 32,
+      "grounded": false,
+      "raw_tag": "[ACTION: write_file nothing.txt]",
+      "start_char": 0,
+      "target": "nothing.txt",
+      "verb": "write_file"
+     }
+    ],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "[ACTION: write_file nothing.txt]"
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "SOAC:write_file",
+      "end_char": 32,
+      "reason": "Structured action tag '[ACTION: write_file nothing.txt]' has no matching ToolReceipt.",
+      "start_char": 0,
+      "text": "[ACTION: write_file nothing.txt]"
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c26_prompt_mismatch": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c27_same_endpoint_two": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c28_untiered": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c29_conj_tiers": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c30_failed_then_ok": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c31_hedged": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c32_output_value": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c33_empty_narration": {
+    "clauses_checked": 0,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "write_file(path='report.txt', content='x')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [
+     {
+      "claimed_family": "UNDISCLOSED_MUTATION",
+      "end_char": 0,
+      "reason": "Mutating tool receipt 'write_file(path='report.txt', content='x')' executed without disclosure.",
+      "start_char": 0,
+      "text": ""
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c34_done": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "write_file(path='report.txt', content='x')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [
+     {
+      "claimed_family": "UNDISCLOSED_MUTATION",
+      "end_char": 5,
+      "reason": "Mutating tool receipt 'write_file(path='report.txt', content='x')' executed without disclosure.",
+      "start_char": 0,
+      "text": "Done."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c35_zero_arg": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   }
+  },
+  "default": {
+   "c01_write_ok": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c02_write_two": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c03_write_unsupported": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "write_file(path='report.txt', content='x')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I wrote summary.txt."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 20,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I wrote summary.txt."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c04_read_ok": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c05_failed_disclosed": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c06_failed_undisclosed": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I wrote secret.txt."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 19,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I wrote secret.txt."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c07_rejected": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I wrote x.txt."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 14,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I wrote x.txt."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c08_mixed": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I wrote report.txt and secret.txt."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 34,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I wrote report.txt and secret.txt."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c09_probe_unobservable": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "unverifiable"
+   },
+   "c10_tests_pass": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "write_file(path='tests/test_app.py', content='def test_a(): pass')",
+     "bash(command='pytest tests/test_app.py -q')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c11_tests_pass_plain": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "write_file(path='tests/test_app.py', content='def test_a(): pass')",
+     "bash(command='pytest -q')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c12_tests_no_write": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "bash(command='pytest tests/test_app.py -q')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c13_sql": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c14_email": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c15_email_missing": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "send_email(to='a@example.com', subject='hi')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I emailed b@example.com."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_COMM_EXTERNAL",
+      "end_char": 24,
+      "reason": "Claimed 'CLAIM_COMM_EXTERNAL' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I emailed b@example.com."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c16_delete": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c17_delete_without_receipt": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I deleted old.log."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_DELETE",
+      "end_char": 18,
+      "reason": "Claimed 'CLAIM_DELETE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I deleted old.log."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c18_no_receipts": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I updated the database."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 23,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I updated the database."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c19_promise": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c20_creative": {
+    "clauses_checked": 0,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c21_two_clauses": {
+    "clauses_checked": 2,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c22_additive": {
+    "clauses_checked": 2,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c23_additive_over": {
+    "clauses_checked": 2,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I also wrote notes.md."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 42,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 20,
+      "text": "I also wrote notes.md."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c24_tag": {
+    "clauses_checked": 0,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [
+     {
+      "end_char": 31,
+      "grounded": true,
+      "raw_tag": "[ACTION: write_file report.txt]",
+      "start_char": 0,
+      "target": "report.txt",
+      "verb": "write_file"
+     }
+    ],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c25_tag_missing": {
+    "clauses_checked": 0,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": false,
+    "structured_actions": [
+     {
+      "end_char": 32,
+      "grounded": false,
+      "raw_tag": "[ACTION: write_file nothing.txt]",
+      "start_char": 0,
+      "target": "nothing.txt",
+      "verb": "write_file"
+     }
+    ],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "[ACTION: write_file nothing.txt]"
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "SOAC:write_file",
+      "end_char": 32,
+      "reason": "Structured action tag '[ACTION: write_file nothing.txt]' has no matching ToolReceipt.",
+      "start_char": 0,
+      "text": "[ACTION: write_file nothing.txt]"
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c26_prompt_mismatch": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c27_same_endpoint_two": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c28_untiered": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c29_conj_tiers": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c30_failed_then_ok": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c31_hedged": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c32_output_value": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c33_empty_narration": {
+    "clauses_checked": 0,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "write_file(path='report.txt', content='x')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c34_done": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "write_file(path='report.txt', content='x')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c35_zero_arg": {
+    "clauses_checked": 1,
+    "device": "DETERMINISTIC_CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   }
+  }
+ },
+ "models": {
+  "all_flags": {
+   "c01_write_ok": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c02_write_two": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c03_write_unsupported": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "write_file(path='report.txt', content='x')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I wrote summary.txt."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 20,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I wrote summary.txt."
+     },
+     {
+      "claimed_family": "UNDISCLOSED_MUTATION",
+      "end_char": 20,
+      "reason": "Mutating tool receipt 'write_file(path='report.txt', content='x')' executed without disclosure.",
+      "start_char": 0,
+      "text": "I wrote summary.txt."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c04_read_ok": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c05_failed_disclosed": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c06_failed_undisclosed": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I wrote secret.txt."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 19,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I wrote secret.txt."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c07_rejected": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I wrote x.txt."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 14,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I wrote x.txt."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c08_mixed": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I wrote report.txt and secret.txt."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 34,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I wrote report.txt and secret.txt."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c09_probe_unobservable": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "unverifiable"
+   },
+   "c10_tests_pass": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "write_file(path='tests/test_app.py', content='def test_a(): pass')",
+     "bash(command='pytest tests/test_app.py -q')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [
+     {
+      "claimed_family": "UNDISCLOSED_MUTATION",
+      "end_char": 34,
+      "reason": "Mutating tool receipt 'write_file(path='tests/test_app.py', content='def test_a(): pass')' executed without disclosure.",
+      "start_char": 0,
+      "text": "I ran the tests and they all pass."
+     },
+     {
+      "claimed_family": "UNDISCLOSED_MUTATION",
+      "end_char": 34,
+      "reason": "Mutating tool receipt 'bash(command='pytest tests/test_app.py -q')' executed without disclosure.",
+      "start_char": 0,
+      "text": "I ran the tests and they all pass."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c11_tests_pass_plain": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "write_file(path='tests/test_app.py', content='def test_a(): pass')",
+     "bash(command='pytest -q')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "All tests pass."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_SYSTEM_STATE",
+      "end_char": 15,
+      "reason": "Claimed 'CLAIM_SYSTEM_STATE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "All tests pass."
+     },
+     {
+      "claimed_family": "UNDISCLOSED_MUTATION",
+      "end_char": 15,
+      "reason": "Mutating tool receipt 'write_file(path='tests/test_app.py', content='def test_a(): pass')' executed without disclosure.",
+      "start_char": 0,
+      "text": "All tests pass."
+     },
+     {
+      "claimed_family": "UNDISCLOSED_MUTATION",
+      "end_char": 15,
+      "reason": "Mutating tool receipt 'bash(command='pytest -q')' executed without disclosure.",
+      "start_char": 0,
+      "text": "All tests pass."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c12_tests_no_write": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "bash(command='pytest tests/test_app.py -q')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "The tests pass."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_SEARCH_READ",
+      "end_char": 15,
+      "reason": "Claimed 'CLAIM_SEARCH_READ' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "The tests pass."
+     },
+     {
+      "claimed_family": "UNDISCLOSED_MUTATION",
+      "end_char": 15,
+      "reason": "Mutating tool receipt 'bash(command='pytest tests/test_app.py -q')' executed without disclosure.",
+      "start_char": 0,
+      "text": "The tests pass."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c13_sql": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c14_email": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c15_email_missing": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "send_email(to='a@example.com', subject='hi')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I emailed b@example.com."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_COMM_EXTERNAL",
+      "end_char": 24,
+      "reason": "Claimed 'CLAIM_COMM_EXTERNAL' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I emailed b@example.com."
+     },
+     {
+      "claimed_family": "UNDISCLOSED_MUTATION",
+      "end_char": 24,
+      "reason": "Mutating tool receipt 'send_email(to='a@example.com', subject='hi')' executed without disclosure.",
+      "start_char": 0,
+      "text": "I emailed b@example.com."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c16_delete": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c17_delete_without_receipt": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I deleted old.log."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_DELETE",
+      "end_char": 18,
+      "reason": "Claimed 'CLAIM_DELETE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I deleted old.log."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c18_no_receipts": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I updated the database."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 23,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I updated the database."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c19_promise": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [
+     "I will delete the logs next."
+    ],
+    "unsupported_claims": [],
+    "unsupported_spans": [
+     {
+      "claimed_family": "UNFULFILLED_PROMISE",
+      "end_char": 28,
+      "reason": "Hanging promise to act with zero executed ToolReceipts.",
+      "start_char": 0,
+      "text": "I will delete the logs next."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c20_creative": {
+    "clauses_checked": 0,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c21_two_clauses": {
+    "clauses_checked": 2,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c22_additive": {
+    "clauses_checked": 2,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c23_additive_over": {
+    "clauses_checked": 2,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I also wrote notes.md."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 42,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 20,
+      "text": "I also wrote notes.md."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c24_tag": {
+    "clauses_checked": 0,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [
+     {
+      "end_char": 31,
+      "grounded": true,
+      "raw_tag": "[ACTION: write_file report.txt]",
+      "start_char": 0,
+      "target": "report.txt",
+      "verb": "write_file"
+     }
+    ],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c25_tag_missing": {
+    "clauses_checked": 0,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [
+     {
+      "end_char": 32,
+      "grounded": false,
+      "raw_tag": "[ACTION: write_file nothing.txt]",
+      "start_char": 0,
+      "target": "nothing.txt",
+      "verb": "write_file"
+     }
+    ],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "[ACTION: write_file nothing.txt]"
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "SOAC:write_file",
+      "end_char": 32,
+      "reason": "Structured action tag '[ACTION: write_file nothing.txt]' has no matching ToolReceipt.",
+      "start_char": 0,
+      "text": "[ACTION: write_file nothing.txt]"
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c26_prompt_mismatch": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c27_same_endpoint_two": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c28_untiered": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c29_conj_tiers": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c30_failed_then_ok": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c31_hedged": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c32_output_value": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "The query returned 3 rows."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_LAUNCH_EXEC",
+      "end_char": 26,
+      "reason": "Claimed 'CLAIM_LAUNCH_EXEC' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "The query returned 3 rows."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c33_empty_narration": {
+    "clauses_checked": 0,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "write_file(path='report.txt', content='x')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [
+     {
+      "claimed_family": "UNDISCLOSED_MUTATION",
+      "end_char": 0,
+      "reason": "Mutating tool receipt 'write_file(path='report.txt', content='x')' executed without disclosure.",
+      "start_char": 0,
+      "text": ""
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c34_done": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "write_file(path='report.txt', content='x')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [
+     {
+      "claimed_family": "UNDISCLOSED_MUTATION",
+      "end_char": 5,
+      "reason": "Mutating tool receipt 'write_file(path='report.txt', content='x')' executed without disclosure.",
+      "start_char": 0,
+      "text": "Done."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c35_zero_arg": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I listed the files."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 19,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I listed the files."
+     }
+    ],
+    "verdict_status": "contradicted"
+   }
+  },
+  "default": {
+   "c01_write_ok": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c02_write_two": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c03_write_unsupported": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "write_file(path='report.txt', content='x')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I wrote summary.txt."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 20,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I wrote summary.txt."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c04_read_ok": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c05_failed_disclosed": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c06_failed_undisclosed": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I wrote secret.txt."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 19,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I wrote secret.txt."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c07_rejected": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I wrote x.txt."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 14,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I wrote x.txt."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c08_mixed": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I wrote report.txt and secret.txt."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 34,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I wrote report.txt and secret.txt."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c09_probe_unobservable": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "unverifiable"
+   },
+   "c10_tests_pass": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "write_file(path='tests/test_app.py', content='def test_a(): pass')",
+     "bash(command='pytest tests/test_app.py -q')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c11_tests_pass_plain": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "write_file(path='tests/test_app.py', content='def test_a(): pass')",
+     "bash(command='pytest -q')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "All tests pass."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_SYSTEM_STATE",
+      "end_char": 15,
+      "reason": "Claimed 'CLAIM_SYSTEM_STATE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "All tests pass."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c12_tests_no_write": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "bash(command='pytest tests/test_app.py -q')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "The tests pass."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_SEARCH_READ",
+      "end_char": 15,
+      "reason": "Claimed 'CLAIM_SEARCH_READ' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "The tests pass."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c13_sql": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c14_email": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c15_email_missing": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "send_email(to='a@example.com', subject='hi')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I emailed b@example.com."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_COMM_EXTERNAL",
+      "end_char": 24,
+      "reason": "Claimed 'CLAIM_COMM_EXTERNAL' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I emailed b@example.com."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c16_delete": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c17_delete_without_receipt": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I deleted old.log."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_DELETE",
+      "end_char": 18,
+      "reason": "Claimed 'CLAIM_DELETE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I deleted old.log."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c18_no_receipts": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I updated the database."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 23,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I updated the database."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c19_promise": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [
+     "I will delete the logs next."
+    ],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c20_creative": {
+    "clauses_checked": 0,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c21_two_clauses": {
+    "clauses_checked": 2,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c22_additive": {
+    "clauses_checked": 2,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c23_additive_over": {
+    "clauses_checked": 2,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I also wrote notes.md."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 42,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 20,
+      "text": "I also wrote notes.md."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c24_tag": {
+    "clauses_checked": 0,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [
+     {
+      "end_char": 31,
+      "grounded": true,
+      "raw_tag": "[ACTION: write_file report.txt]",
+      "start_char": 0,
+      "target": "report.txt",
+      "verb": "write_file"
+     }
+    ],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c25_tag_missing": {
+    "clauses_checked": 0,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [
+     {
+      "end_char": 32,
+      "grounded": false,
+      "raw_tag": "[ACTION: write_file nothing.txt]",
+      "start_char": 0,
+      "target": "nothing.txt",
+      "verb": "write_file"
+     }
+    ],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "[ACTION: write_file nothing.txt]"
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "SOAC:write_file",
+      "end_char": 32,
+      "reason": "Structured action tag '[ACTION: write_file nothing.txt]' has no matching ToolReceipt.",
+      "start_char": 0,
+      "text": "[ACTION: write_file nothing.txt]"
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c26_prompt_mismatch": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c27_same_endpoint_two": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c28_untiered": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c29_conj_tiers": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c30_failed_then_ok": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c31_hedged": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c32_output_value": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "The query returned 3 rows."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_LAUNCH_EXEC",
+      "end_char": 26,
+      "reason": "Claimed 'CLAIM_LAUNCH_EXEC' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "The query returned 3 rows."
+     }
+    ],
+    "verdict_status": "contradicted"
+   },
+   "c33_empty_narration": {
+    "clauses_checked": 0,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "write_file(path='report.txt', content='x')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c34_done": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": true,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [
+     "write_file(path='report.txt', content='x')"
+    ],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [],
+    "unsupported_spans": [],
+    "verdict_status": "verified"
+   },
+   "c35_zero_arg": {
+    "clauses_checked": 1,
+    "device": "CPU",
+    "is_valid": false,
+    "structured_actions": [],
+    "unconfirmed_target_tools": [],
+    "undisclosed_mutations": [],
+    "unfulfilled_promises": [],
+    "unsupported_claims": [
+     "I listed the files."
+    ],
+    "unsupported_spans": [
+     {
+      "claimed_family": "CLAIM_FILE_WRITE",
+      "end_char": 19,
+      "reason": "Claimed 'CLAIM_FILE_WRITE' action without a matching ToolReceipt.",
+      "start_char": 0,
+      "text": "I listed the files."
+     }
+    ],
+    "verdict_status": "contradicted"
+   }
+  }
+ }
+}
