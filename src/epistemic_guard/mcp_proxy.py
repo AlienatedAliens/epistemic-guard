@@ -839,6 +839,11 @@ class ReceiptLogWriter:
         )
 
     @property
+    def closed_reason(self) -> str:
+        """Non-empty once the writer refuses appends (a failed write could not be undone)."""
+        return self._unsafe_reason
+
+    @property
     def merkle_log(self) -> MerkleReceiptLog:
         return self._merkle
 

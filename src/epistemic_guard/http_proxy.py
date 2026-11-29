@@ -750,6 +750,28 @@ class McpStreamableHttpProxy:
         input_sha: str | None = None
         tool_def_sha = ""
 
+        if is_single_map and method == "tools/call" and self.writer.closed_reason:
+            closed_doc = {
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "error": {
+                    "code": -32005,
+                    "message": (
+                        "Receipt log is closed to writes after an unrecoverable write failure; "
+                        "the call was not forwarded."
+                    ),
+                    "data": {"error_code": "receipt_log_closed"},
+                },
+            }
+            return (
+                503,
+                {
+                    "Content-Type": "application/json",
+                    "X-Epistemic-Guard-Outcome": "receipt_log_closed",
+                },
+                json.dumps(closed_doc, separators=(",", ":")).encode("utf-8"),
+            )
+
         if is_single_map and method == "tools/call":
             params = parsed_req.get("params")
             if isinstance(params, Mapping):

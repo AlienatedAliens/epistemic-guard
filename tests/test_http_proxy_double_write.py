@@ -824,9 +824,10 @@ def test_failed_write_with_failing_truncate_fails_closed(
         assert c == 503 and _ec(doc) == "operation_intent_not_durable"
         assert up.effects == 1
         # The writer refuses everything further instead of appending after a torn line.
-        # (the torn tail makes the next lookup raise, so nothing is forwarded)
-        with pytest.raises(Exception):  # noqa: B017, PT011
-            _call(proxy, "K-next", rid=3)
+        # Keyed and unkeyed tools/call are both refused up front, nothing is forwarded.
+        for key in ("K-next", None):
+            c3, _, doc3 = _call(proxy, key, rid=3)
+            assert c3 == 503 and _ec(doc3) == "receipt_log_closed"
         assert up.effects == 1
         with pytest.raises(OSError, match="closed to further writes"):
             w.append(ToolReceipt(tool="x", call_id="late"))

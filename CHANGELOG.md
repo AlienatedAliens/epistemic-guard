@@ -6,11 +6,13 @@ This file starts at 0.6.7. Earlier releases are described by their git tags and 
 
 HTTP proxy, filesystem-probe and observability changes. The only change in `supervision.py` is a 5-line
 clean-up of the token normalisation used by the opt-in `flag_tainted_call_args` check (default off; see
-"Fixed (opt-in taint check)"). The claim classifier and the default verdict logic are not modified. The receipts they
-read differ from 0.6.8 in the cases listed under Changed: a keyed HTTP retry can now be refused as in doubt,
-keyed forwards add `operation_intent` entries to the log, a 2xx with no JSON-RPC response and an unreadable
-filesystem stat now produce different receipts. Honest narrations over a keyed call's log stay `verified` in
-the tests added here (real supervisor); that is a functional check, not a measured rate. No new performance or accuracy figures; the
+"Fixed (opt-in taint check)"). The claim classifier and the default verdict logic are not modified. What reaches
+them from an HTTP-proxy log differs from 0.6.8: keyed forwards add `operation_intent` bookkeeping entries to
+the log (the code paths that load a proxy log for supervision drop those entries before the supervisor sees
+them, see Fixed), a keyed retry can be refused as in doubt, and a 2xx with no JSON-RPC response or an
+unreadable filesystem stat now produces a different receipt. The tests added here run the real supervisor over
+a few keyed-call logs with honest narrations (read-only, write, tools named `write` and `delete`, replay,
+resolved, rotated) and expect `verified`; that is a functional check on those cases, not a measured rate. No new performance or accuracy figures; the
 tests added here are functional tests, not measurements.
 
 ### Changed (on by default; read this before upgrading)
@@ -32,12 +34,23 @@ tests added here are functional tests, not measurements.
   HTTP response body and header. Each refused retry appends one such receipt.
 - **Log shape:** every keyed forward writes one extra `operation_intent` entry (tool name `operation_intent`,
   `executed=False`) before forwarding, and closes it with the outcome receipt or an
-  `operation_intent_cleared` entry. Anything that counts log entries sees them.
+  `operation_intent_cleared` entry. Anything that counts log entries, or reads `verify_receipt_log_file(...)
+  .receipts` directly and feeds it to a supervisor, sees them: use `ReceiptLogVerification.supervision_receipts`
+  or `epistemic_guard.schemas.supervision_receipts`, which drop them.
 - **Filesystem probe, stdio proxy:** a stat error that is not "file not found" (a stale or offline mount,
   permission denied) is now `probe_stat_error`, tier `probe_unobservable`. Before, it read as an absent file,
   so a no-op delete on a failing mount could be reported as a verified delete. That claim now reads
   `unverifiable`.
 - Opt-in only, default off: the probe settle window and eventually-consistent roots (under Added).
+
+### Fixed (supervision input)
+- Proxy bookkeeping entries (`operation_intent`, `operation_intent_cleared`) are removed, by one shared
+  function (`epistemic_guard.schemas.supervision_receipts`), before a proxy log's receipts reach the
+  supervisor in: `verify-log`, the Stop hook, `ReceiptLogVerification.supervision_receipts`, the MCP server's
+  `verify_narration` tool, `verify_chat_turn` and `verify_otel_spans`. Without this a keyed read-only call
+  made an honest narration read as contradicted. Each path has a real-supervisor test. The intent entry also
+  stores the tool name and arguments as one JSON string (`intended_call_json`). Code of your own that passes
+  `verify_receipt_log_file(...).receipts` straight to a supervisor must use the filtered list.
 
 ### Fixed (HTTP proxy, `http_proxy.py`)
 - **In-flight race.** Two requests with the same operation key arriving while the first was still upstream
@@ -53,8 +66,9 @@ tests added here are functional tests, not measurements.
   in-memory chain and sequence numbers are undone and the file is truncated back to its previous length
   (best effort). Tested: a failed write leaves a log that `verify-log` accepts and the same process keeps
   appending. If the truncate itself fails, a torn line may remain; the writer then refuses every further
-  append, and the next lookup over that log raises, so nothing more is forwarded until the log is
-  inspected and the proxy restarted. Not guaranteed: durability of any entry beyond what `fsync` reports, or
+  append, and this proxy refuses every further `tools/call`, keyed or unkeyed, with HTTP 503
+  `receipt_log_closed` before forwarding anything, until the log is inspected and the proxy restarted.
+  Tested for one torn write; other failure modes may behave differently. Not guaranteed: durability of any entry beyond what `fsync` reports, or
   recovery of a torn log without operator action. If only the `fsync` fails, the entry is in the log, so
   the proxy closes the intent again.
 - **Operator resolution.** `GET /receipts/<key>` for a key with an open intent now returns HTTP 409 with
@@ -67,14 +81,14 @@ tests added here are functional tests, not measurements.
   and later retries replay it as a non-error result. Run it against the head (active) log, not a rotated
   one, and stop the proxy first or accept that two processes write the same log. Inside a running proxy
   `resolve_operation` refuses a key that is in flight; `GET /receipts/<key>` reports it as `in_flight`
-  (HTTP 409) rather than `in_doubt`. The intent entry now also records the call's arguments, as a single JSON string field
-  (`intended_args_json`), so that `resolve-intent executed` can rebuild the receipt.
+  (HTTP 409) rather than `in_doubt`. The intent entry records the tool and arguments as one JSON string (`intended_call_json`), so
+  that `resolve-intent executed` can rebuild the receipt.
 - **Log rotation.** Open intents are re-written into a new log opened with `--prev-log`, so they survive
   any number of rotations.
 - New response header `X-Epistemic-Guard-Idempotency` (`hit`, `miss`, `conflict`) on the tools/call responses
   that go through the replay, conflict, in-doubt and forward-and-record paths, and `none` on forwarded unkeyed
-  calls. It is absent on the pin-refusal, upstream-HTTP-error and transport-error returns and on the two new 503
-  returns (`operation_intent_not_durable`, `operation_in_flight`). An in-doubt refusal
+  calls. It is absent on the pin-refusal, upstream-HTTP-error and transport-error returns and on the three new 503
+  returns (`operation_intent_not_durable`, `operation_in_flight`, `receipt_log_closed`). An in-doubt refusal
   reports `miss` (no recorded result for the key).
 
 ### Fixed (opt-in taint check)
