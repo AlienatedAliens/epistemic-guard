@@ -81,6 +81,19 @@ def _is_carry_receipt(receipt: ToolReceipt) -> bool:
     )
 
 
+_LOCK_TIMEOUT_BASE_S: Final[float] = 10.0
+_LOCK_TIMEOUT_PER_1000_RECORDS_S: Final[float] = 5.0
+
+
+def _lock_timeout_for(predecessor_records: int) -> float:
+    """How long to wait for the log lock: the base wait plus time for one carry batch of that size.
+
+    The worker that writes the batch holds the lock for its whole duration, so the others must
+    be willing to wait about as long as it takes (measured here: about 0.4 ms per record).
+    """
+    return _LOCK_TIMEOUT_BASE_S + _LOCK_TIMEOUT_PER_1000_RECORDS_S * predecessor_records / 1000.0
+
+
 def _check_predecessor_complete(entries: Sequence[ReceiptLogEntry], path: Path | str) -> None:
     """Refuse a predecessor whose carry batch was interrupted (some keys would be lost)."""
     expected: int | None = None
@@ -88,8 +101,9 @@ def _check_predecessor_complete(entries: Sequence[ReceiptLogEntry], path: Path |
     for e in entries:
         if e.receipt.error_code == OPERATION_CARRY_BEGIN_CODE:
             raw = e.receipt.args.get(_CARRY_COUNT_ARG)
-            expected = int(raw) if isinstance(raw, int | float | str) and str(raw).isdigit() else -1
-        elif _is_carry_receipt(e.receipt):
+            expected = raw if isinstance(raw, int) and raw >= 0 else -1
+            carried = 0  # the header counts the records written after it, not older carries
+        elif expected is not None and _is_carry_receipt(e.receipt):
             carried += 1
     has_completed_carry = any(e.receipt.error_code == OPERATION_CARRY_CODE for e in entries)
     if expected is None and not has_completed_carry:
@@ -788,6 +802,8 @@ class ReceiptLogWriter:
         self._prev_origin_completed: dict[str, ReceiptLogEntry] = {}
         # Count announced by this log's own `operation_carry_begin` record (None: none written).
         self._carry_header: int | None = None
+        self._carries_after_header = 0
+        self._lock_timeout_s = _LOCK_TIMEOUT_BASE_S
         self._id_index: dict[str, ReceiptLogEntry] = {}
         self._synced_lines = 0
 
@@ -795,20 +811,38 @@ class ReceiptLogWriter:
         # so log/key rotation (`--prev-log`) preserves A5 recovery and idempotent retry protection.
         if prev_log_path is not None:
             prev_raw = Path(prev_log_path).read_text(encoding="utf-8").splitlines()
-            prev_entries = [
-                ReceiptLogEntry.model_validate_json(line) for line in prev_raw if line.strip()
-            ]
+            try:
+                prev_entries = [
+                    ReceiptLogEntry.model_validate_json(line) for line in prev_raw if line.strip()
+                ]
+            except ValueError as exc:
+                raise MerkleTamperError(
+                    f"prev_log_path {str(prev_log_path)!r} has an unreadable entry; "
+                    "restore it from a copy before rotating."
+                ) from exc
+            self._lock_timeout_s = _lock_timeout_for(len(prev_entries))
             _check_predecessor_complete(prev_entries, prev_log_path)
             for prev_entry in prev_entries:
                 self._register_ids(prev_entry)
                 self._index_operation(prev_entry, from_prev=True)
 
-        with _exclusive_log_lock(self.log_path):
+        with _exclusive_log_lock(self.log_path, timeout_s=self._lock_timeout_s):
             if truncate and self.log_path.exists():
                 self.log_path.unlink()
             elif self.log_path.exists() and self.log_path.stat().st_size > 0:
                 self._sync_from_disk_locked(prev_log_requested=prev_log_path is not None)
 
+        if (
+            prev_log_path is None
+            and self._carry_header is not None
+            and self._carries_after_header != self._carry_header
+        ):
+            raise ProvenanceError(
+                f"Receipt log {str(self.log_path)!r} announces {self._carry_header} carried "
+                f"records but holds {self._carries_after_header}: its start-up was interrupted. "
+                "Reopen it with the same --prev-log it was created with, so the missing keys are "
+                "written; opening it without one would let retried keys be forwarded again."
+            )
         self._write_carry_batch()
 
     def _write_carry_batch(self) -> None:
@@ -823,7 +857,7 @@ class ReceiptLogWriter:
         """
         if not self._prev_origin_intents and not self._prev_origin_completed:
             return
-        with self._lock, _exclusive_log_lock(self.log_path):
+        with self._lock, _exclusive_log_lock(self.log_path, timeout_s=self._lock_timeout_s):
             if self._unsafe_reason:
                 raise OSError(
                     f"Receipt log writer is closed to further writes ({self._unsafe_reason})."
@@ -972,8 +1006,7 @@ class ReceiptLogWriter:
                 with contextlib.suppress(OSError):
                     os.fsync(handle.fileno())
         except BaseException:
-            for _ in range(appended):
-                self._merkle.rollback_last()
+            self._merkle.rollback_many(appended)
             try:
                 if (
                     size_before is not None
@@ -1071,7 +1104,19 @@ class ReceiptLogWriter:
         if len(raw_lines) < self._synced_lines:
             raise MerkleTamperError("Active receipt log shrank on disk; tamper detected.")
         for idx in range(self._synced_lines, len(raw_lines)):
-            entry = ReceiptLogEntry.model_validate_json(raw_lines[idx])
+            try:
+                entry = ReceiptLogEntry.model_validate_json(raw_lines[idx])
+            except ValueError as exc:
+                last = (
+                    " It is the last line: an interrupted write that never completed."
+                    if idx == len(raw_lines) - 1
+                    else ""
+                )
+                raise MerkleTamperError(
+                    f"Receipt log {str(self.log_path)!r} has an unreadable entry at line "
+                    f"{idx}.{last} Restore the log from a copy, or, only if this is the "
+                    "incomplete last line, remove that line and reopen."
+                ) from exc
             if entry.seq != idx:
                 raise MerkleTamperError(
                     f"Existing log sequence mismatch at line {idx}: "
@@ -1180,7 +1225,10 @@ class ReceiptLogWriter:
             if not from_prev:
                 raw = entry.receipt.args.get(_CARRY_COUNT_ARG)
                 self._carry_header = raw if isinstance(raw, int) else -1
+                self._carries_after_header = 0
             return
+        if not from_prev and self._carry_header is not None and _is_carry_receipt(entry.receipt):
+            self._carries_after_header += 1
         key = entry.operation_key
         if not key:
             return
@@ -1223,7 +1271,7 @@ class ReceiptLogWriter:
         key = operation_key.strip()
         if not key:
             return None
-        with self._lock, _exclusive_log_lock(self.log_path):
+        with self._lock, _exclusive_log_lock(self.log_path, timeout_s=self._lock_timeout_s):
             if self.log_path.exists() and self.log_path.stat().st_size > 0:
                 self._sync_from_disk_locked()
             if key in self._op_index:
@@ -1235,7 +1283,7 @@ class ReceiptLogWriter:
         key = operation_key.strip()
         if not key:
             return None
-        with self._lock, _exclusive_log_lock(self.log_path):
+        with self._lock, _exclusive_log_lock(self.log_path, timeout_s=self._lock_timeout_s):
             if self.log_path.exists() and self.log_path.stat().st_size > 0:
                 self._sync_from_disk_locked()
             return self._op_index.get(key)
@@ -1245,7 +1293,7 @@ class ReceiptLogWriter:
         ident = identifier.strip()
         if not ident:
             return None
-        with self._lock, _exclusive_log_lock(self.log_path):
+        with self._lock, _exclusive_log_lock(self.log_path, timeout_s=self._lock_timeout_s):
             if self.log_path.exists() and self.log_path.stat().st_size > 0:
                 self._sync_from_disk_locked()
             return self._op_index.get(ident) or self._id_index.get(ident)
@@ -1278,7 +1326,7 @@ class ReceiptLogWriter:
         line has been written and counted), so a caller that must not proceed without a durable
         record can fail closed.
         """
-        with self._lock, _exclusive_log_lock(self.log_path):
+        with self._lock, _exclusive_log_lock(self.log_path, timeout_s=self._lock_timeout_s):
             if self._unsafe_reason:
                 raise OSError(
                     f"Receipt log writer is closed to further writes ({self._unsafe_reason}); "

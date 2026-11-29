@@ -131,6 +131,20 @@ class MerkleReceiptLog:
         for lh in self._leaf_hashes:
             self._push_peak(lh)
 
+    def rollback_many(self, count: int) -> None:
+        """Undo the last `count` appends, rebuilding the subtree roots once."""
+        if count < 0 or count > len(self._receipts):
+            raise MerkleTamperError(f"Cannot roll back {count} of {len(self._receipts)} receipts.")
+        if count == 0:
+            return
+        keep = len(self._receipts) - count
+        del self._receipts[keep:]
+        del self._leaf_hashes[keep:]
+        del self._chain_hashes[keep:]
+        self._peaks = []
+        for lh in self._leaf_hashes:
+            self._push_peak(lh)
+
     def merkle_root(self) -> str:
         """Compute the RFC 6962 binary Merkle root over all recorded receipts."""
         if not self._leaf_hashes:

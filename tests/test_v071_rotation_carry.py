@@ -350,3 +350,92 @@ def test_failed_batch_write_leaves_the_log_unchanged(
     assert not g1.exists() or g1.stat().st_size == 0
     w = ReceiptLogWriter(g1, signer, prev_log_path=g0)  # a later open completes normally
     assert len(_rows(g1)) == 4 and w.lookup_operation("K2") is not None
+
+
+def test_legacy_rotated_log_with_intent_carry_heals_and_stays_a_valid_predecessor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signer = _signer()
+    g0 = tmp_path / "g0.jsonl"
+    _seed_log(g0, signer, n_done=3, n_open=1)
+    g1 = tmp_path / "g1.jsonl"
+    # Write g1 the way 0.7.0 did: only the open-intent carry, no header, no completed carries.
+    def legacy_batch(self: ReceiptLogWriter) -> None:
+        for key, pi in list(self._prev_origin_intents.items()):
+            self.append(
+                ToolReceipt(
+                    call_id="intent-carry-legacy000001",
+                    tool=OPERATION_INTENT_TOOL,
+                    ok=False,
+                    executed=False,
+                    error_code=OPERATION_INTENT_CODE,
+                    args=dict(pi.receipt.args),
+                ),
+                operation_key=key,
+                operation_input_sha256=pi.operation_input_sha256,
+            )
+
+    with monkeypatch.context() as m:
+        m.setattr(ReceiptLogWriter, "_write_carry_batch", legacy_batch)
+        ReceiptLogWriter(g1, signer, prev_log_path=g0)  # type: ignore[arg-type]
+    assert "operation_carry_begin" not in _codes(g1) and len(_rows(g1)) == 1
+    # Restart under the new code with the same --log and --prev-log: it heals.
+    healed = ReceiptLogWriter(g1, signer, prev_log_path=g0)  # type: ignore[arg-type]
+    assert healed.lookup_operation("K0") is not None
+    # The healed log is a valid predecessor, and keeps both the completed keys and the intent.
+    g2 = ReceiptLogWriter(tmp_path / "g2.jsonl", signer, prev_log_path=g1)  # type: ignore[arg-type]
+    assert all(g2.lookup_operation(f"K{k}") is not None for k in range(3))
+    assert g2.lookup_open_intent("OPEN0") is not None
+
+
+def test_header_without_all_carries_refuses_to_open_without_prev_log(tmp_path: Path) -> None:
+    signer = _signer()
+    g0, g1 = tmp_path / "g0.jsonl", tmp_path / "g1.jsonl"
+    _seed_log(g0, signer, n_done=4, n_open=0)
+    ReceiptLogWriter(g1, signer, prev_log_path=g0)  # type: ignore[arg-type]
+    lines = g1.read_text(encoding="utf-8").splitlines(keepends=True)
+    g1.write_text("".join(lines[:3]), encoding="utf-8")  # header + 2 of 4 carries
+    with pytest.raises(ProvenanceError, match="same --prev-log"):
+        ReceiptLogWriter(g1, signer)  # type: ignore[arg-type]
+    ReceiptLogWriter(g1, signer, prev_log_path=g0)  # type: ignore[arg-type]  # heals
+    ReceiptLogWriter(g1, signer)  # type: ignore[arg-type]  # and now opens without one
+    assert _codes(g1).count("operation_carry") == 4
+
+
+def test_lock_timeout_scales_with_the_batch_size() -> None:
+    from epistemic_guard.mcp_proxy import _lock_timeout_for
+
+    assert _lock_timeout_for(0) == 10.0
+    assert _lock_timeout_for(45_000) > 200.0
+
+
+def test_rollback_many_is_correct_and_not_quadratic() -> None:
+    import time
+
+    signer = _signer()
+    log = MerkleReceiptLog()
+    rs = [
+        signer.sign_receipt(ToolReceipt(call_id=f"r{i}", tool="t", session_id="s"))  # type: ignore[attr-defined]
+        for i in range(3000)
+    ]
+    for r in rs[:10]:
+        log.append(r)
+    keep_root = log.merkle_root()
+    for r in rs[10:]:
+        log.append(r)
+    t0 = time.perf_counter()
+    log.rollback_many(len(rs) - 10)
+    assert time.perf_counter() - t0 < 1.0
+    assert len(log) == 10 and log.latest_root_sha256() == keep_root == log.merkle_root()
+
+
+def test_torn_tail_gives_an_operator_message(tmp_path: Path) -> None:
+    from epistemic_guard.exceptions import MerkleTamperError
+
+    signer = _signer()
+    g0 = tmp_path / "g0.jsonl"
+    _seed_log(g0, signer, n_done=2, n_open=0)
+    text = g0.read_text(encoding="utf-8")
+    g0.write_text(text[: len(text) - 40], encoding="utf-8")  # cut inside the last line
+    with pytest.raises(MerkleTamperError, match="interrupted write"):
+        ReceiptLogWriter(g0, signer)  # type: ignore[arg-type]
