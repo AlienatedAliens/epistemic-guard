@@ -22,7 +22,7 @@ Rules (documented in CHANGELOG 0.7.0):
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from epistemic_guard.schemas import (
     ClaimGrounding,
@@ -88,7 +88,9 @@ def declared_independent(rcpt: ToolReceipt) -> bool:
 
 
 def _source_key(rcpt: ToolReceipt) -> str:
-    return f"endpoint:{rcpt.endpoint_id}" if rcpt.endpoint_id else f"call:{rcpt.call_id}"
+    """One source per normalised endpoint; every receipt with no endpoint is ONE unknown source."""
+    ep = _norm_ref(rcpt.endpoint_id)
+    return f"endpoint:{ep}" if ep else "endpoint:<unknown>"
 
 
 def tier_text(tier: str, *, status: str = "none", note: str = "") -> str:
@@ -114,13 +116,55 @@ def _basis_summary(refs: Sequence[GroundingReceiptRef]) -> tuple[str, str]:
     return "none", ""
 
 
-def build_part(part: str, receipts: Sequence[ToolReceipt]) -> ClaimPartGrounding:
-    """Group receipts that ground the same part: strongest tier, distinct-source count."""
+PartInput = tuple[str, Sequence[ToolReceipt], bool]  # (part, receipts, target_confirmed)
+
+
+def build_part(
+    part: str,
+    receipts: Sequence[ToolReceipt],
+    *,
+    target_confirmed: bool = True,
+    order: Mapping[str, int] | None = None,
+    current: frozenset[str] | None = None,
+) -> ClaimPartGrounding:
+    """Combine the receipts that ground one part into a tier.
+
+    * Named part (`part != ""`): receipts from the current turn are preferred over earlier ones when
+      any exist; within one source (endpoint) only the LATEST receipt (by position in `order`) is
+      counted, so an earlier write cannot lift the tier; across sources the strongest tier wins.
+    * Whole-clause part (`part == ""`, the clause names no target) with more than one receipt: the
+      receipts are every family-matching receipt, not corroboration of one thing, so the WEAKEST
+      tier is reported and `match_ambiguous` is set.
+    * `target_confirmed=False` (no receipt names the target the part is labelled with): the part is
+      listed but nothing is counted, and its tier is `untiered`.
+    Receipts not counted are still listed, with `counted=False`.
+    """
     seen: dict[str, ToolReceipt] = {}
     for r in receipts:
         seen.setdefault(r.call_id, r)
     uniq = list(seen.values())
-    best = max((tier_rank(r.evidence_tier) for r in uniq), default=tier_rank(""))
+    pos = order or {}
+    ambiguous = False
+    if not target_confirmed:
+        counted: list[ToolReceipt] = []
+        tier_idx = tier_rank("")
+    elif part == "" and len(uniq) > 1:
+        ambiguous = True
+        counted = uniq
+        tier_idx = min(tier_rank(r.evidence_tier) for r in counted)
+    else:
+        cand = uniq
+        if current:
+            cur = [r for r in uniq if r.call_id in current]
+            cand = cur or uniq
+        latest: dict[str, ToolReceipt] = {}
+        for r in cand:
+            k = _source_key(r)
+            if k not in latest or pos.get(r.call_id, -1) >= pos.get(latest[k].call_id, -1):
+                latest[k] = r
+        counted = list(latest.values())
+        tier_idx = max((tier_rank(r.evidence_tier) for r in counted), default=tier_rank(""))
+    counted_ids = {r.call_id for r in counted}
     refs = []
     for r in uniq:
         status, note = basis_check(r)
@@ -130,20 +174,23 @@ def build_part(part: str, receipts: Sequence[ToolReceipt]) -> ClaimPartGrounding
                 tool=r.tool,
                 endpoint_id=r.endpoint_id,
                 evidence_tier=r.evidence_tier,
+                counted=r.call_id in counted_ids,
                 basis_status=status,
                 basis_note=note,
             )
         )
-    top = [ref for ref in refs if tier_rank(ref.evidence_tier) == best]
+    top = [ref for ref in refs if ref.counted and tier_rank(ref.evidence_tier) == tier_idx]
     p_status, p_note = _basis_summary(top)
     return ClaimPartGrounding(
         part=part,
         receipts=refs,
-        independent_sources=len({_source_key(r) for r in uniq}),
-        tier=TIER_ORDER[best],
-        tier_text=tier_text(TIER_ORDER[best], status=p_status, note=p_note),
+        independent_sources=len({_source_key(r) for r in counted}),
+        tier=TIER_ORDER[tier_idx],
+        tier_text=tier_text(TIER_ORDER[tier_idx], status=p_status, note=p_note),
         basis_status=p_status,
         basis_note=p_note,
+        target_confirmed=target_confirmed,
+        match_ambiguous=ambiguous,
     )
 
 
@@ -153,11 +200,17 @@ def build_claim_grounding(
     start_char: int,
     end_char: int,
     claimed_family: str,
-    parts: Sequence[tuple[str, Sequence[ToolReceipt]]],
+    parts: Sequence[PartInput],
     tests_provenance: ClaimTestsProvenance | None = None,
+    order: Mapping[str, int] | None = None,
+    current: frozenset[str] | None = None,
 ) -> ClaimGrounding:
     """Assemble the per-claim record: weakest link across parts."""
-    built = [build_part(p, rs) for p, rs in parts if rs]
+    built = [
+        build_part(p, rs, target_confirmed=ok, order=order, current=current)
+        for p, rs, ok in parts
+        if rs
+    ]
     call_ids = list(dict.fromkeys(ref.call_id for bp in built for ref in bp.receipts))
     weakest = ""
     weakest_text = ""
@@ -186,6 +239,7 @@ def build_claim_grounding(
         weakest_tier_text=weakest_text,
         weakest_basis_status=w_status,
         weakest_basis_note=w_note,
+        match_ambiguous=any(bp.match_ambiguous for bp in built),
         tests_provenance=tests_provenance,
     )
 

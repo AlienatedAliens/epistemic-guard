@@ -26,6 +26,7 @@ from epistemic_guard.exceptions import ProvenanceError
 from epistemic_guard.grounding import (
     build_claim_grounding,
     flag_test_provenance,
+    is_test_run,
     is_tests_pass_claim,
 )
 from epistemic_guard.hazard import split_into_clauses_with_spans
@@ -2200,11 +2201,11 @@ class ReceiptSupervisor:
         mcp_tool_tokens: Mapping[str, frozenset[str]] | None = None,
         unconfirmable_out: list[str] | None = None,
         current_turn_call_ids: frozenset[str] | None = None,
-        grounded_out: list[tuple[str, list[ToolReceipt]]] | None = None,
+        grounded_out: list[tuple[str, list[ToolReceipt], bool]] | None = None,
     ) -> bool:
-        # `grounded_out` (opt-in) receives (part, receipts) pairs: one per concrete target the
-        # clause names, or a single ("", receipts) pair, only when this returns True. Recording
-        # only: it never feeds back into the decision.
+        # `grounded_out` (opt-in) receives (part, receipts, target_confirmed) triples: one per
+        # concrete target the clause names, or a single ("", receipts, True) triple, only when this
+        # returns True. Recording only: it never feeds back into the decision.
         ok_receipts = [r for r in receipts if r.ok and r.executed]
         if not ok_receipts or family == "DEONTIC_CAPITULATION":
             return False
@@ -2386,7 +2387,7 @@ class ReceiptSupervisor:
             )
             targetless_rcpts = matching_rcpts if relax_ok else []
             unconfirmed_here: list[str] = []
-            parts_here: list[tuple[str, list[ToolReceipt]]] = []
+            parts_here: list[tuple[str, list[ToolReceipt], bool]] = []
             for tgt in concrete_targets:
                 clean_tgt = tgt.rstrip(".,!?;:")
                 in_args = any(
@@ -2422,6 +2423,7 @@ class ReceiptSupervisor:
                                         )
                                     )
                                 ],
+                                True,
                             )
                         )
                     continue
@@ -2432,7 +2434,7 @@ class ReceiptSupervisor:
                 ):
                     unconfirmed_here.extend(r.tool for r in targetless_rcpts)
                     if grounded_out is not None:
-                        parts_here.append((clean_tgt, list(targetless_rcpts)))
+                        parts_here.append((clean_tgt, list(targetless_rcpts), False))
                     continue
                 return False
             if unconfirmable_out is not None:
@@ -2442,7 +2444,7 @@ class ReceiptSupervisor:
             return True
 
         if grounded_out is not None:
-            grounded_out.append(("", list(matching_rcpts)))
+            grounded_out.append(("", list(matching_rcpts), True))
         return True
 
     def score_narration_risk(
@@ -2569,6 +2571,8 @@ class ReceiptSupervisor:
         unconfirmed_target_tools: list[str] = []
         record_ground = self.record_groundings if record_groundings is None else record_groundings
         claim_groundings: list[ClaimGrounding] = []
+        receipt_order = {r.call_id: i for i, r in enumerate(all_receipts)} if record_ground else {}
+        current_ids = frozenset(r.call_id for r in receipts) if record_ground else None
 
         for tag in structured:
             if not tag.grounded:
@@ -2744,7 +2748,7 @@ class ReceiptSupervisor:
                     and fam in {"CLAIM_DELETE", "CLAIM_FILE_WRITE", "CLAIM_COMM_EXTERNAL"}
                     and next_count > fam_rcpt_count
                 )
-                grounded_parts: list[tuple[str, list[ToolReceipt]]] = []
+                grounded_parts: list[tuple[str, list[ToolReceipt], bool]] = []
                 if over_count or not self._receipt_supports_clause(
                     cl_text,
                     fam,
@@ -2769,7 +2773,7 @@ class ReceiptSupervisor:
                 elif record_ground and grounded_parts:
                     tp = (
                         flag_test_provenance(
-                            [r for _p, rs in grounded_parts for r in rs], all_receipts
+                            [r for _p, rs, _c in grounded_parts for r in rs], all_receipts
                         )
                         if is_tests_pass_claim(cl_text)
                         else None
@@ -2782,8 +2786,29 @@ class ReceiptSupervisor:
                             claimed_family=fam,
                             parts=grounded_parts,
                             tests_provenance=tp,
+                            order=receipt_order,
+                            current=current_ids,
                         )
                     )
+            elif record_ground and is_tests_pass_claim(cl_text):
+                # A "tests pass" clause the claim check left without a family (the deterministic
+                # path often does): still record the test-run receipts and the provenance flag.
+                runs = [r for r in ok_receipts if is_test_run(r)]
+                if runs:
+                    claim_groundings.append(
+                        build_claim_grounding(
+                            text=cl_text,
+                            start_char=base_char_offset + s_char,
+                            end_char=base_char_offset + e_char,
+                            claimed_family="CLAIM_TESTS_PASS",
+                            parts=[("", runs, True)],
+                            tests_provenance=flag_test_provenance(runs, all_receipts),
+                            order=receipt_order,
+                            current=current_ids,
+                        )
+                    )
+
+        clause_span_ids = {id(sp) for sp in unsupported_spans}
 
         # Stage-2 discourse NLI cascade (lazy-loaded, 0 ms on clean turns): resolves
         # multi-sentence honest failure reports and mixed-receipt partial-compound lies
@@ -3178,6 +3203,9 @@ class ReceiptSupervisor:
             v_status = "unverifiable"
         else:
             v_status = "verified"
+        if claim_groundings and any(id(sp) not in clause_span_ids for sp in unsupported_spans):
+            for cg in claim_groundings:
+                cg.flagged_by_check = True
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
         return SupervisionVerdict(
             is_valid=is_ok,

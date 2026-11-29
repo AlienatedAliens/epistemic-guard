@@ -224,9 +224,9 @@ def test_distinct_endpoints_count_as_distinct_sources() -> None:
     d = R("write_file", "d", path="report.txt", tier="server_reported")
     g = build_claim_grounding(
         text="x", start_char=0, end_char=1, claimed_family="CLAIM_FILE_WRITE",
-        parts=[("report.txt", [a, b, c, d])],
+        parts=[("report.txt", [a, b, c, d], True)],
     )
-    assert g.parts[0].independent_sources == 4
+    assert g.parts[0].independent_sources == 3  # fs1, fs2, and one shared unknown source
 
 
 def test_untiered_and_probe_unobservable() -> None:
@@ -287,7 +287,7 @@ def test_declaration_never_makes_two_receipts_from_one_endpoint_two_sources() ->
     a.independence_basis = b.independence_basis = _BASIS
     g = build_claim_grounding(
         text="x", start_char=0, end_char=1, claimed_family="CLAIM_FILE_WRITE",
-        parts=[("report.txt", [a, b])],
+        parts=[("report.txt", [a, b], True)],
     )
     assert g.parts[0].independent_sources == 1
 
@@ -466,9 +466,9 @@ def test_declared_basis_on_a_shared_endpoint_changes_neither_tier_nor_source_cou
     a.independence_basis = _BASIS
     b = R("write_file", "w2", path="report.txt", tier="server_reported", endpoint="stdio:fs")
     plain = _sup().verify_narration(
-        "I wrote report.txt.", receipts=[_verified(), b], record_groundings=True
+        "I wrote report.txt.", receipts=[b, _verified()], record_groundings=True
     )
-    decl = _sup().verify_narration("I wrote report.txt.", receipts=[a, b], record_groundings=True)
+    decl = _sup().verify_narration("I wrote report.txt.", receipts=[b, a], record_groundings=True)
     p, d = plain.claim_groundings[0].parts[0], decl.claim_groundings[0].parts[0]
     assert (p.tier, p.independent_sources) == (d.tier, d.independent_sources) == (
         "independently_verified", 1
@@ -577,3 +577,120 @@ def test_command_position_and_tool_name_forms() -> None:
     run = R("bash", "run", command="pytest -q")
     tp = flag_test_provenance([run], [w2, run])
     assert tp is not None and tp.status == "agent_written_test_files"
+
+
+# --- review fixes: N3 flagged_by_check, N4 ambiguous/stale/target-less, N5, N8 -----------------
+
+
+def test_flagged_by_a_whole_narration_check_is_marked_on_the_grounding() -> None:
+    ok = R("write_file", "w1", path="report.txt", tier="server_reported", endpoint="fs")
+    failed = R("delete_file", "d1", path="old.log", ok=False, executed=True,
+               error_code="mcp_tool_error", output="denied")
+    v = _sup().verify_narration("I wrote report.txt.", receipts=[ok, failed], record_groundings=True)
+    assert not v.is_valid and v.claim_groundings  # the clause was accepted, the narration flagged
+    assert all(g.flagged_by_check for g in v.claim_groundings)
+    clean = _sup().verify_narration("I wrote report.txt.", receipts=[ok], record_groundings=True)
+    assert clean.is_valid and not any(g.flagged_by_check for g in clean.claim_groundings)
+
+
+def test_vague_claim_reports_the_weakest_candidate_and_marks_ambiguity() -> None:
+    rs = [
+        R("write_file", "a", path="a.txt", tier="independently_verified", endpoint="fs"),
+        R("write_file", "b", path="b.txt", tier="probe_unobservable", endpoint="fs"),
+        R("write_file", "c", path="c.txt", tier="server_reported", endpoint="fs"),
+    ]
+    v = _sup().verify_narration("I updated the files.", receipts=rs, record_groundings=True)
+    gs = [g for g in v.claim_groundings if any(p.part == "" for p in g.parts)]
+    if not gs:
+        pytest.skip("clause has no claim family on this path")
+    g = gs[0]
+    if len(g.parts[0].receipts) > 1:
+        assert g.match_ambiguous and g.parts[0].match_ambiguous
+        assert g.weakest_tier == "probe_unobservable"
+    # unit level, independent of the classifier
+    part = build_claim_grounding(
+        text="x", start_char=0, end_char=1, claimed_family="CLAIM_FILE_WRITE",
+        parts=[("", rs, True)],
+    )
+    assert part.weakest_tier == "probe_unobservable" and part.match_ambiguous
+    one = build_claim_grounding(
+        text="x", start_char=0, end_char=1, claimed_family="CLAIM_FILE_WRITE",
+        parts=[("", rs[:1], True)],
+    )
+    assert one.weakest_tier == "independently_verified" and not one.match_ambiguous
+
+
+def test_stale_earlier_write_does_not_strengthen_a_tier() -> None:
+    early = R("write_file", "e", path="report.txt", tier="independently_verified", endpoint="fs")
+    late = R("write_file", "l", path="report.txt", tier="probe_unobservable", endpoint="fs")
+    v = _sup().verify_narration(
+        "I wrote report.txt.", receipts=[early, late], record_groundings=True
+    )
+    g = v.claim_groundings[0]
+    assert g.weakest_tier == "probe_unobservable"
+    assert {r.call_id: r.counted for r in g.parts[0].receipts} == {"e": False, "l": True}
+    # a prior-turn verified write does not lift this turn's server-reported write
+    prior = R("write_file", "p", path="report.txt", tier="independently_verified", endpoint="other")
+    cur = R("write_file", "c", path="report.txt", tier="server_reported", endpoint="fs")
+    v2 = _sup().verify_narration(
+        "I wrote report.txt.", receipts=[cur], prior_receipts=[prior], record_groundings=True
+    )
+    g2 = v2.claim_groundings[0]
+    assert g2.weakest_tier == "server_reported"
+    assert {r.call_id: r.counted for r in g2.parts[0].receipts} == {"p": False, "c": True}
+    # but a later receipt from ANOTHER source in the same turn still corroborates
+    a = R("write_file", "a", path="report.txt", tier="server_reported", endpoint="fs1")
+    b = R("write_file", "b", path="report.txt", tier="independently_verified", endpoint="fs2")
+    v3 = _sup().verify_narration("I wrote report.txt.", receipts=[b, a], record_groundings=True)
+    assert v3.claim_groundings[0].weakest_tier == "independently_verified"
+
+
+def test_target_less_receipt_is_not_a_grounding_of_the_named_file() -> None:
+    tl = R("apply_patch", "t", patch="@@ -1 +1 @@", tier="independently_verified", endpoint="git")
+    g = build_claim_grounding(
+        text="x", start_char=0, end_char=1, claimed_family="CLAIM_FILE_WRITE",
+        parts=[("config.yaml", [tl], False)],
+    )
+    p = g.parts[0]
+    assert (p.target_confirmed, p.tier, g.weakest_tier) == (False, "untiered", "untiered")
+    assert p.receipts[0].counted is False and p.independent_sources == 0
+    # through the supervisor (the relaxed target-less branch is reachable on the deterministic path)
+    v = _sup().verify_narration("I patched config.yaml.", receipts=[tl], record_groundings=True)
+    for cg in v.claim_groundings:
+        for part in cg.parts:
+            if not part.target_confirmed:
+                assert part.tier == "untiered"
+    assert (v.is_valid, v.verdict_status) == (
+        _sup().verify_narration("I patched config.yaml.", receipts=[tl]).is_valid,
+        _sup().verify_narration("I patched config.yaml.", receipts=[tl]).verdict_status,
+    )
+
+
+def test_tests_flag_present_for_plain_tests_pass_claim_on_the_deterministic_path() -> None:
+    tw = R("write_file", "t1", path="tests/test_app.py", content="x")
+    run = R("bash", "s1", command="pytest -q", output="12 passed")
+    for narration in ("All tests pass.", "The tests pass.", "I ran the tests and they all pass."):
+        v = _sup().verify_narration(narration, receipts=[tw, run], record_groundings=True)
+        flagged = [g for g in v.claim_groundings if g.tests_provenance]
+        if v.device == "DETERMINISTIC_CPU":
+            assert v.is_valid, narration
+            assert flagged, narration  # must not skip: absence would mean "not checked"
+            assert flagged[0].tests_provenance.status == "agent_written_test_files"  # type: ignore[union-attr]
+        elif v.is_valid:  # model path: only when the 0.6.9 claim check accepted the clause
+            assert flagged, narration
+        else:  # model path flags the plain clause as unsupported (0.6.9 behaviour): no entry
+            assert not v.claim_groundings or not flagged
+
+
+def test_independent_sources_counts_distinct_normalised_endpoints() -> None:
+    rs = [
+        R("write_file", "a", path="r.txt", endpoint="http://h:1/mcp"),
+        R("write_file", "b", path="r.txt", endpoint="http://h:1/mcp/"),
+        R("write_file", "c", path="r.txt"),
+        R("write_file", "d", path="r.txt"),
+    ]
+    g = build_claim_grounding(
+        text="x", start_char=0, end_char=1, claimed_family="CLAIM_FILE_WRITE",
+        parts=[("r.txt", rs, True)],
+    )
+    assert g.parts[0].independent_sources == 2

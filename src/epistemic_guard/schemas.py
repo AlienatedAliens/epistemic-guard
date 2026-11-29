@@ -777,6 +777,10 @@ class GroundingReceiptRef(BaseModel):
     # the check; `basis_note` says why, and the declaration is ignored).
     basis_status: str = "none"
     basis_note: str = ""
+    # False when the receipt is listed but did not set the part's tier (an earlier receipt from a
+    # source that has a later one, an earlier turn's receipt when this turn has one, or a receipt
+    # that does not name the part's target).
+    counted: bool = True
 
 
 class ClaimPartGrounding(BaseModel):
@@ -793,6 +797,12 @@ class ClaimPartGrounding(BaseModel):
     tier_text: str = ""
     basis_status: str = "none"
     basis_note: str = ""
+    # False when no receipt names the target this part is labelled with (a receipt whose args name
+    # no file grounded it); such a part reads `untiered` and counts no receipt.
+    target_confirmed: bool = True
+    # True for a whole-clause part (the clause names no target) matched by several receipts: they
+    # are every family-matching receipt, not corroboration, so `tier` is the WEAKEST of them.
+    match_ambiguous: bool = False
 
 
 class ClaimTestsProvenance(BaseModel):
@@ -821,10 +831,14 @@ class ClaimGrounding(BaseModel):
     weakest_tier_text: str = ""  # human wording; says "declared independent by the deployer"
     # Declaration status of the weakest part(s), independent of clause order: "none" if ANY part
     # tied at the weakest tier lacks a passing declaration; "inconsistent" if every tied part has
-    # one but
-    # some failed the check; "declared" only if every tied part has a passing declaration.
+    # one but some failed the check; "declared" only if every tied part has a passing declaration.
     weakest_basis_status: str = "none"
     weakest_basis_note: str = ""
+    match_ambiguous: bool = False  # any part is a whole-clause part with several candidates
+    # True when a whole-narration check (undisclosed failure or mutation, read-after-write, ...)
+    # flagged the narration even though this clause itself was accepted: read it together with
+    # `is_valid` and `unsupported_spans`.
+    flagged_by_check: bool = False
     tests_provenance: ClaimTestsProvenance | None = None
 
 
