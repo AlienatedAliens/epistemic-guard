@@ -4,13 +4,21 @@ This file starts at 0.6.7. Earlier releases are described by their git tags and 
 
 ## 0.7.2 (unreleased)
 
+**Do not open a log written with `--volatile-arg` under 0.7.1 or older.** Verification passes and a rotation
+carries the value, and nothing is forwarded, but every retry, even a byte-identical one or one for an in-doubt
+key, gets 409 `idempotency_parameter_mismatch` with the old "parameters differ" text (the message this feature
+exists to avoid), and in-doubt keys lose `operation_in_doubt`. Upgrade every proxy and reader together.
+
 **Opt-in volatile arguments for the retry comparison (`--volatile-arg`).** Today a keyed `tools/call` is bound to
 the hash of its full canonical arguments, so a client that regenerates a timestamp or nonce on a genuine retry
 gets HTTP 409 / -32602 `idempotency_parameter_mismatch`, and an agent may read that as "fix your arguments" and
 resend under a fresh key, which is a second write. Design:
 - `mcp-http-proxy --volatile-arg PATTERN` (repeatable; `volatile_args=[...]` in `McpStreamableHttpProxy`).
   `field`, `a.b.c` (nested objects only, never lists) or `tool:field`. Exact names only: `*`, `?`, brackets,
-  braces, empty and padded segments are refused at start-up (exit 2). A declared path absent from a request
+  braces, `,`, `|`, `;`, any whitespace (so `ts,nonce` and `ts nonce` cannot become a silent no-op, and a padded
+  pattern such as `' ts '` is refused, not stripped) and empty segments are refused at start-up (exit 2). A tool
+  name containing `:` cannot be scoped (`ns:pay:nonce` parses as tool `ns`), and a field name containing `.` or
+  `:` cannot be declared. A declared path absent from a request
   removes nothing, so a field that appears or vanishes on a retry is also ignored. `wrap-config` is not changed:
   it wraps the stdio proxy, which does no retry deduplication.
 - Declared fields leave the RETRY COMPARISON only. The request forwarded upstream, the arguments written to
@@ -22,23 +30,32 @@ resend under a fresh key, which is a second write. Design:
   value as an opaque string, so it survives any rotation depth and restart unchanged (rotation code not edited).
 - A retry compares in this order: full hash equal to the stored full hash -> replay or in-doubt, exactly as in
   0.7.1; same fingerprint and equal reduced hash -> replay the ORIGINAL result (or the in-doubt refusal), not
-  forwarded, with header `X-Epistemic-Guard-Volatile-Args: ignored` (and `_meta.epistemic_guard.volatile_args_ignored`
-  with `--replay-marker`), set only when a declared field really differed; anything else -> 409 / -32602.
+  forwarded, with header `X-Epistemic-Guard-Volatile-Args: ignored` (the in-doubt refusal carries the header too;
+  a replayed result also gets `_meta.epistemic_guard.volatile_args_ignored` with `--replay-marker`), set only when a
+  declared field really differed; anything else -> 409 / -32602.
 - Declaration changed between runs (a different one, or none) and the arguments are not byte-identical: refused,
   never forwarded, 409 / -32602 with `error_code` `volatile_declaration_changed`. Byte-identical retries still replay.
   A key first recorded WITHOUT a declaration is never reduced after the fact: a retry that differs in any field
   gets the normal mismatch refusal, including under a later declaration.
+- A pattern names a whole subtree: `--volatile-arg meta` hides everything under `meta`, so a retry that changes
+  `meta.recipient` from bob to eve replays the old result. The proxy warns once per pattern, at the first request
+  where a declared path removes an object or list.
 - Operator responsibility: the proxy does not guess which fields are safe. Declaring an id, path, address, amount
-  or recipient lets a changed target replay the old result. It warns (`VolatileArgWarning`) on such names, which is
-  a name heuristic and not a check, and says nothing about names it does not recognise.
+  or recipient lets a changed target replay the old result. It warns (`VolatileArgWarning`) on such names (recipient, email,
+  amount, path, account_number, iban, payee, value, quantity, price, body, content, payload, command, query, sql,
+  and `id`/`uuid` fields other than request, trace, span, correlation and idempotency ids), which is a name
+  heuristic and not a check, and says nothing about names it does not recognise.
 - Error text (all users): the mismatch message now ends with "refused and NOT executed ... retry with the SAME
   arguments and the SAME key; do not send changed arguments under a new key unless you intend a second
-  operation", and `error.data` gains `executed: false` and `retry_with_same_arguments: true`. HTTP status, the
+  operation", and `error.data` gains `this_request_executed: false` (this retry was not run; the ORIGINAL call under that key
+  usually did run) and `retry_with_same_arguments: true`. HTTP status, the
   JSON-RPC code, `error_code`, headers, receipts and logs are unchanged; only the human text and two extra data
   keys differ. A client that matches the old message text exactly would notice.
 Not covered: a replay under the option writes no log record, so the log does not show that the retry's declared
 fields differed (the header and the optional marker are the only trace); a declared field whose change really
-alters the operation; lists (a path does not descend into them); keys that were never recorded.
+alters the operation; `_coerce_scalar` (0.7.1 and earlier) makes an object and its JSON string hash the same
+(`{"x":1}` vs `"{\"x\":1}"`, `null` vs `"null"`), and with a declaration that equality reaches one case further, as a
+replay and never a forward; lists (a path does not descend into them); keys that were never recorded.
 
 ## 0.7.1 (2026-11-29)
 

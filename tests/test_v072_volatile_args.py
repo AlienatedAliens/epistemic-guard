@@ -88,7 +88,8 @@ def test_mismatch_text_tells_the_client_to_retry_with_the_same_arguments(tmp_pat
         assert err["code"] == -32602  # unchanged
         assert "SAME arguments" in err["message"] and "NOT executed" in err["message"]
         assert err["data"]["retry_with_same_arguments"] is True
-        assert err["data"]["executed"] is False
+        assert err["data"]["this_request_executed"] is False
+        assert "executed" not in err["data"]
         assert err["data"]["error_code"] == "idempotency_parameter_mismatch"
     finally:
         up.close()
@@ -298,7 +299,10 @@ def test_in_doubt_key_is_unaffected_by_the_option(
 
 @pytest.mark.parametrize(
     "bad",
-    ["*", "pay:*", "a.*", "a*", "", "  ", "pay:", ":ts", "a..b", ".a", "a.", "a?", "a[0]", "**"],
+    [
+        "*", "pay:*", "a.*", "a*", "", "  ", "pay:", ":ts", "a..b", ".a", "a.", "a?", "a[0]", "**",
+        " ts ", "ts\n", "ts,nonce", "ts nonce", "ts|nonce", "ts;nonce", "a. b", "pay :ts",
+    ],
 )
 def test_patterns_that_could_match_everything_or_are_malformed_are_refused(bad: str) -> None:
     with pytest.raises(ValueError):
@@ -310,7 +314,15 @@ def test_empty_declaration_is_no_declaration() -> None:
     assert VolatileDeclaration.parse(None) is None
 
 
-@pytest.mark.parametrize("risky", ["recipient_id", "path", "pay:target", "account", "url", "id"])
+_RISKY = [
+    "recipient_id", "path", "pay:target", "account", "url", "id", "recipient", "recipients",
+    "email", "amount", "amount_cents", "amountCents", "filepath", "pathname", "account_number",
+    "iban", "payee", "value", "quantity", "price", "body", "content", "payload", "command",
+    "query", "sql", "meta.userId",
+]
+
+
+@pytest.mark.parametrize("risky", _RISKY)
 def test_declaring_an_id_or_path_like_field_warns(risky: str) -> None:
     with pytest.warns(VolatileArgWarning, match="target of the operation"):
         VolatileDeclaration.parse([risky])
@@ -319,7 +331,11 @@ def test_declaring_an_id_or_path_like_field_warns(risky: str) -> None:
 def test_plain_timestamp_fields_do_not_warn() -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        VolatileDeclaration.parse(["ts", "pay:timestamp", "meta.sent_at", "nonce"])
+        VolatileDeclaration.parse([
+                "ts", "pay:timestamp", "meta.sent_at", "nonce", "request_id", "trace_id",
+                "requestId", "traceId", "valid", "paid", "grid", "meta.span_id", "correlation_id",
+            ]
+        )
 
 
 def test_fingerprint_ignores_order_and_duplicates() -> None:
@@ -365,3 +381,41 @@ def test_cli_flag_is_repeatable_and_forwarded(monkeypatch: pytest.MonkeyPatch) -
     seen.clear()
     cli_mod.main(["mcp-http-proxy", "--upstream", "http://127.0.0.1:9/mcp", "--log", "x.jsonl"])
     assert seen["volatile_args"] is None
+
+
+def test_declaring_a_parent_object_warns_on_the_first_request_and_hides_the_subtree(
+    tmp_path: Path,
+) -> None:
+    up = _Upstream()
+    try:
+        proxy = _proxy(up, tmp_path / "a.jsonl", ["meta"])
+        with pytest.warns(VolatileArgWarning, match="everything under it"):
+            _send(proxy, "K1", {"amount": 5, "meta": {"recipient": "bob"}})
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # once per pattern
+            c, h, _ = _send(
+                proxy, "K1", {"amount": 5, "meta": {"recipient": "eve"}}, rid=2
+            )
+        assert c == 200 and h["X-Epistemic-Guard-Volatile-Args"] == "ignored" and up.effects == 1
+    finally:
+        up.close()
+
+
+def test_in_doubt_refusal_carries_the_volatile_header_only_when_a_declared_field_differed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    up = _Upstream()
+    try:
+        log = tmp_path / "a.jsonl"
+        with monkeypatch.context() as m:
+            _crash_forward(m)
+            with pytest.raises(SystemExit):
+                _send(_proxy(up, log, ["ts"]), "K1", BASE)
+        p = _proxy(up, log, ["ts"])
+        _, h, doc = _send(p, "K1", {**BASE, "ts": "t2"}, rid=2)
+        assert _ec(doc) == "operation_in_doubt"
+        assert h["X-Epistemic-Guard-Volatile-Args"] == "ignored"
+        _, h2, doc2 = _send(p, "K1", BASE, rid=3)
+        assert _ec(doc2) == "operation_in_doubt" and "X-Epistemic-Guard-Volatile-Args" not in h2
+    finally:
+        up.close()

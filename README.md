@@ -94,7 +94,7 @@ Or wrap a remote Streamable HTTP / SSE MCP server (adds `Idempotency-Key` / `par
 epistemic-guard mcp-http-proxy --upstream http://127.0.0.1:8080/mcp --port 8081 --log /var/log/agent/receipts.jsonl --pin-tools --aer1
 ```
 
-A retry that regenerates a timestamp or nonce is refused by default (the whole argument map is hashed). Opt in with `--volatile-arg ts --volatile-arg pay:nonce --volatile-arg meta.sent_at` (exact names, nested paths, optionally `tool:`-scoped, no wildcards) to leave those fields out of the retry comparison only. That is your call, not the proxy's: a declared field that carries the target of the call (an id, path, recipient or amount) lets a changed target replay the old result, and the proxy cannot tell. It warns on id- or path-like names and refuses `*`. See CHANGELOG 0.7.2.
+A retry that regenerates a timestamp or nonce is refused by default (the whole argument map is hashed). Opt in with `--volatile-arg ts --volatile-arg pay:nonce --volatile-arg meta.sent_at` (exact names, nested paths, optionally `tool:`-scoped, no wildcards) to leave those fields out of the retry comparison only. That is your call, not the proxy's: a declared field that carries the target of the call (an id, path, recipient or amount) lets a changed target replay the old result, and the proxy cannot tell. A declared object hides everything under it. It warns on id-, path- or target-like names and refuses `*`. See CHANGELOG 0.7.2.
 
 ```json
 {

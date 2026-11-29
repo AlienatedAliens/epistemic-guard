@@ -542,7 +542,7 @@ class McpStreamableHttpProxy:
                 "data": {
                     "error_code": code_name,
                     "operation_key": op_key,
-                    "executed": False,
+                    "this_request_executed": False,
                     "retry_with_same_arguments": True,
                 },
             },
@@ -969,9 +969,12 @@ class McpStreamableHttpProxy:
                                 rpc_id,
                                 declaration_changed=open_verdict == "declaration_changed",
                             )
-                        return self._in_doubt_response(
+                        in_doubt = self._in_doubt_response(
                             op_key, tool_name, args_map, tool_def_sha, rpc_id
                         )
+                        if open_verdict == "same_volatile":
+                            in_doubt[1]["X-Epistemic-Guard-Volatile-Args"] = "ignored"
+                        return in_doubt
                     try:
                         self.writer.append(
                             ToolReceipt(
