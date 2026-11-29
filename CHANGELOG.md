@@ -4,65 +4,132 @@ This file starts at 0.6.7. Earlier releases are described by their git tags and 
 
 ## 0.7.0 (unreleased)
 
-Records which receipts grounded each supported claim, and what the weakest evidence behind it was. Additive:
-no verdict status and no `is_valid` result changes, and nothing here is wired into the claim classifier, the
-taint matcher or the CLI. No performance or accuracy figures; the tests are functional tests.
+**Downgrade hazard, read first.** A receipt that carries `independence_basis` is signed with that field. A
+verifier older than 0.7.0 rebuilds the signed bytes without it and rejects the WHOLE log with
+`SignatureTamperError: Invalid Ed25519 signature on ToolReceipt`: one declared receipt makes an honest log look
+forged to 0.6.9 or earlier. Do not write a basis into a log that an older release must read. Logs and receipts
+that never set a basis are read by 0.6.9 as before (checked in both directions).
+
+Records which receipts grounded each supported claim clause, and what the weakest evidence behind it was.
+Additive: no verdict status and no `is_valid` result changes, and nothing here is wired into the claim
+classifier, the taint matcher or the CLI. No performance or accuracy figures; the tests are functional tests.
 
 ### On by default
-- **Nothing changes in a verdict unless you ask.** `SupervisionVerdict` gains a field `claim_groundings`, but
-  it is left out of `model_dump()` / JSON while empty, so a verdict produced without the opt-in below
-  serialises with the same keys and values as 0.6.9. `tests/test_v070_grounding.py` checks this against
-  verdicts the 0.6.9 code produced for 35 fixed cases, in two configurations, on the model path and on the
-  deterministic path (a functional check on those cases, not a measure of how often it holds elsewhere).
-- `ToolReceipt` gains an optional `independence_basis` (see below). It is left out of `model_dump()`, the
-  log line and the signed bytes while unset, so receipts and logs that do not use it are unchanged.
-- The proxy bookkeeping filter is untouched. The link is built only from the receipts the supervisor is
-  given; `operation_intent` records are dropped before that by the existing filter, and an unexecuted
-  record could not ground a claim anyway (tested with a real proxy-style log).
+- **No new key appears in a verdict or receipt unless you use the feature.** `SupervisionVerdict` gains
+  `claim_groundings` and `ToolReceipt` gains `independence_basis`; both are left out of `model_dump()`, JSON,
+  the log line and (for the basis) the signed bytes while empty/unset. `tests/test_v070_grounding.py` checks
+  default verdicts against ones the 0.6.9 code produced for 35 fixed cases, in two configurations, on the model
+  path and the deterministic path (a functional check on those cases, not a measure of how often it holds
+  elsewhere).
+- **Schema change.** `ToolReceipt` and `SupervisionVerdict` now define a custom serialiser. The
+  serialisation-mode JSON schema (`model_json_schema(mode="serialization")`, what an OpenAPI generator reads)
+  would have collapsed to a bare object; both classes publish the field-level schema instead, which now also
+  lists the two new optional fields. A subclass of `ReceiptSupervisor` that overrides the private static
+  `_receipt_supports_clause` must accept the new `grounded_out` keyword.
+- The proxy bookkeeping filter is untouched. The link is built only from the receipts the supervisor is given;
+  an unexecuted `operation_intent` record cannot ground a claim (tested with a hand-built intent appended
+  through the log writer, filtered and unfiltered; no proxy runs in that test).
 
 ### Opt-in: `record_groundings`
 - **Claim-to-receipt link.** `ReceiptSupervisor(record_groundings=True)` or
   `verify_narration(..., record_groundings=True)` fills `verdict.claim_groundings`: one `ClaimGrounding` per
-  prose claim clause the supervisor accepted, with the clause text and offsets, its claim family, the
-  `call_id`, tool, `endpoint_id` and evidence tier of each grounding receipt, and the de-duplicated
-  `grounding_call_ids`. The streaming supervisor accumulates them. Clauses that were flagged get no entry.
-  Structured action tags (`structured_actions`) and the whole-narration checks are not covered.
+  prose clause that the clause check accepted AND that was classified into a claim family (plus plain
+  "tests pass" clauses, below). It carries the clause text and offsets, the claim family, and per part the
+  `call_id`, tool, `endpoint_id`, tier and declaration status of each receipt. Clauses the clause check
+  rejected get no entry. Accepted clauses with no claim family get none either (on the deterministic path
+  that includes most read claims such as "I read notes.txt."), so a missing entry means "not recorded", not
+  "ungrounded". The streaming supervisor accumulates entries. Structured action tags are not covered.
+- **Narrations flagged by a whole-narration check keep their entries.** Checks that look at the whole reply
+  (a failed call not disclosed, an undisclosed mutation, read-after-write, retry drift, ...) run after the
+  clause loop and can reject a narration whose clauses were each accepted. Those clauses stay in
+  `claim_groundings` with `flagged_by_check=true`. Read the record together with `is_valid` and
+  `unsupported_spans`.
 - **Parts and weakest tier.** A clause has parts: each concrete target it names (file name, URL, email,
-  `#id`), or the whole clause when it names none. Receipts grounding the same part count as the strongest of
-  their tiers; different parts combine by weakest link. Receipts with the same non-empty `endpoint_id` are
-  one source (`independent_sources`); a receipt with no `endpoint_id` is its own source. The source count is
-  reported and does not change the tier. `weakest_tier` is the result.
+  `#id`), or the whole clause when it names none. The tier of a named part is the strongest tier among the
+  sources that ground it, where within one source (normalised `endpoint_id`) only the LATEST receipt counts,
+  receipts from the current turn are preferred over `prior_receipts`, and anything not counted is listed with
+  `counted=false`. "Latest" is position in the receipt list, not time. Different parts combine by weakest
+  link into `weakest_tier`. For a clause that names no target, several matching receipts are not
+  corroboration (they are every family-matching receipt): the part reports the WEAKEST candidate tier and
+  `match_ambiguous=true`. A receipt whose arguments name no target (the relaxed path that makes a verdict
+  `unverifiable`) is listed under the named part with `target_confirmed=false`; it counts nothing and the
+  part reads `untiered`.
+- **Sources.** Receipts with the same endpoint (compared trimmed, case-folded, without a trailing slash) are
+  one source; all receipts with no `endpoint_id` together are one "unknown" source. `independent_sources` is
+  the number of such sources among counted receipts, an upper bound on real independence; a declaration never
+  raises it.
 - **Tier order, weakest first** (a convention chosen here, documented in `epistemic_guard.grounding`, not a
-  measured quantity): `effect_contradicted`, `attempted`, `probe_unobservable`, `untiered` (the receipt
-  carries no tier), `server_reported`, `independently_verified`. Unknown tier strings rank as `untiered`.
-- **Which receipt counts as grounding** is the set the existing clause check matched against the clause's
-  targets; the record is read from that check and does not feed back into it.
-- **Tests-provenance flag.** For a clause that reads as a "tests pass" claim and is grounded by a receipt
-  whose argument looks like a test-runner command (pytest, unittest, jest, `go test`, `cargo test`, `npm
-  test` and similar), `tests_provenance` says whether an earlier, succeeded write-like receipt in the same
-  receipt list had a test-file path argument (`test_*.py`, `*_test.go`, `*.spec.ts`, `tests/...`,
-  `conftest.py`). If the command names test files, only writes to those paths count; if it names none, any
-  earlier test-file write counts. It is a flag, not a judgment, and never touches `is_valid`.
-  Limits: files written through a shell (`echo > test_x.py`), by a patch tool with no path argument, or
-  before the receipt list begins are not seen, so `no_agent_written_test_files_seen` does not mean the agent
-  did not write the tests; "earlier" is list position, not time.
+  measured quantity): `effect_contradicted`, `attempted`, `probe_unobservable`, `untiered` (the receipt carries
+  no tier), `server_reported`, `independently_verified`. Unknown tier strings rank as `untiered`.
+- **Tests-provenance flag** (`tests_provenance`, never touches `is_valid`). Set when a "tests pass" clause is
+  grounded by a receipt with a test-runner command (pytest, unittest, jest, vitest, `npm test`, `go test`,
+  `cargo test`, `make test`, tox and similar) at command position; `pip install pytest` and `cat pytest.ini`
+  do not count. A "tests pass" clause that has no claim family but is accepted is grounded by the test-run
+  receipts directly (claim family `CLAIM_TESTS_PASS`). On the model path the plain clause "All tests pass." is
+  rejected by the 0.6.9 clause check, so it has no entry; the flag then does not appear, and its absence says
+  nothing. Statuses:
+  - `agent_written_test_files`: the command's scope is readable and an earlier succeeded write-like receipt
+    (any tool name containing write, create, edit, multiedit, patch, save, replace, append, apply, move or
+    rename, camelCase and dotted names included) had a test-like path argument (`path`, `file_path`, `dest`,
+    `destination`, `target`, `uri`, ...; `test_*.py`, `*_test.go`, `*.spec.ts`, `tests/...`, `conftest.py`,
+    `tests.py`, `*Tests.cs`) inside that scope.
+  - `scope_unknown_agent_wrote_files`: the scope cannot be read from the command and the agent wrote a
+    test-like file earlier. This is what `-k`, `-m`, `--ignore`, `--deselect`, any other option, shell
+    operators (`&&`, `|`, `;`), `npm test`, `go test ./...`, `cargo test`, `make test`, `python -m unittest`
+    and tox give. It is never reported as "none seen".
+  - `no_test_file_writes_seen_in_path_args`: nothing in scope. **Not a clean bill.**
+  Scope: only a plain `pytest` / `py.test` / `python -m pytest` with harmless flags (`-q`, `-v`, `-x`, `-s`,
+  `--tb=...`) and path arguments is parsed. No path argument means the whole tree; test files narrow to those
+  files; directories narrow to everything under them. A trailing `# comment` is ignored.
+  Limits: files written through a shell (`echo > test_x.py`, `sed -i`), by a patch tool with no path argument,
+  before the receipt list begins, or with a name the patterns do not recognise (`checks/verify_app.py`) are not
+  seen; `latest_test.txt` would match by accident; a "tests pass" clause is recognised by a regex, so "The
+  tests do not pass." also matches (harmless today because such a clause is not grounded).
 
 ### Opt-in: declared independence basis
 - `ToolReceipt.independence_basis` (`IndependenceBasis`: `controlled_by`, `observed`, `independent_of`) lets a
-  deployer declare why an observation does not rest on the tool server's own report. Nothing sets it for you.
-- The verifier checks only mechanical consistency: all three parts filled in, and the receipt's own
-  `endpoint_id` not listed under `independent_of`. It does not establish that the declaration is true. Where
-  the weakest tier is `independently_verified` and the receipt passes that check, the tier text reads
-  `independently_verified (declared independent by the deployer)`; without a declaration it reads
-  `independently_verified`. Two receipts from one `endpoint_id` count as one source whatever they declare.
+  deployer declare why an observation does not rest on the tool server's own report. Nothing sets it for you;
+  no proxy, hook, AER-1 import, OTel extraction or MCP parser fills it in, and an upstream server cannot.
+- **A declaration changes wording only, never the tier and never the source count.** The verifier checks
+  mechanical consistency only: `controlled_by` and `observed` non-empty, at least one non-blank
+  `independent_of` entry, and the receipt's own `endpoint_id` not among them (trimmed, case-folded, no trailing
+  slash). A passing declaration is `declared`; a failing one is `inconsistent`, ignored, and named as rejected
+  with the reason. The declaration itself is never verified.
+- **Wording.** Every record carries `basis_status` (`none`, `declared`, `inconsistent`) and `basis_note`: per
+  receipt, per part (the receipts that set the part's tier) and per claim (`weakest_basis_status`, over every
+  part tied at the weakest tier; `declared` only if all of them are declared, so the result does not depend on
+  clause order). `tier_text` / `weakest_tier_text` read `independently_verified (declared independent by the
+  deployer)` for a passing declaration on that tier, and `... (independence declaration rejected: <why>)` for
+  a failing one. The words "declared independent by the deployer" are the only form in which independence
+  appears. A receipt whose `evidence_tier` was typed by hand reads the same as one a probe set; nothing
+  distinguishes them.
 - **Signed when set.** `canonical_receipt_bytes` includes the basis only when it is set, so existing
-  signatures are unaffected. A receipt that carries one cannot be verified by an older release, which would
-  rebuild its signed bytes without the field and reject the signature. It is not carried in AER-1 export or
-  by the MCP server's `verify_narration` receipt parser, and no proxy fills it in.
+  signatures are unaffected; see the downgrade hazard at the top. It is not carried in AER-1 export or by the
+  MCP server's `verify_narration` receipt parser.
+
+### Known design choices (challenge these)
+1. `probe_unobservable` ranks below `untiered`: a receipt from a proxy with no probe outranks one where a probe
+   ran and could not see. Turning probes on can therefore lower a claim's recorded tier.
+2. `effect_contradicted` and `attempted` are in the order but proxy receipts with those tiers have `ok=false`
+   and cannot ground a claim; they appear only on hand-built `ok=true` receipts.
+3. Same-source receipts are ordered by list position, not time or turn; a later weaker observation from the
+   same source lowers the part by design.
+4. A declaration changes wording, not the tier; a hand-typed `independently_verified` is not distinguishable
+   from a probe-set one.
+5. The basis is signed without a format marker, so a version mismatch surfaces as a tamper error.
+6. An operator-resolved "executed" receipt grounds a claim as an ordinary receipt (tier `untiered`); the record
+   does not say it is an operator's attestation.
+7. Receipts with no `endpoint_id` are pooled into one unknown source (so library-built receipts never look
+   independent), at the price of under-counting sources when they really are separate.
+8. The status `no_test_file_writes_seen_in_path_args` names what was checked rather than "none written".
+9. Hiding empty fields uses a custom serialiser (and a schema override), not always-present keys with a
+   documented format change.
+10. `_receipt_supports_clause` gained a keyword that `verify_narration` always passes.
 
 ### Not in this release
 - No disputed state, no human-refusal state, no change to any verdict status. No CLI flag or MCP tool
-  parameter exposes `record_groundings` yet.
+  parameter exposes `record_groundings` yet. `pyproject.toml` and the other version strings stay at 0.6.9
+  until release.
 
 ## 0.6.9 (2026-11-29)
 
