@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 from pathlib import Path
 
@@ -508,3 +509,52 @@ def test_torn_tail_message_distinguishes_a_complete_unterminated_line(tmp_path: 
         ReceiptLogWriter(g0, signer)  # type: ignore[arg-type]
     msg = str(ei.value)
     assert "incomplete JSON" in msg and "only lacks its line ending" in msg
+
+
+def test_first_openers_of_a_new_lock_file_never_raise_permission_error(tmp_path: Path) -> None:
+    """0.5.0 to 0.7.2: the first opener's placeholder write could be refused under another
+    opener's byte lock (Windows), so a new log opened by several workers failed at random."""
+    from epistemic_guard.mcp_proxy import _exclusive_log_lock
+
+    errors: list[BaseException] = []
+    for trial in range(600):
+        path = tmp_path / f"l{trial}.jsonl"
+        barrier = threading.Barrier(8)
+
+        def take(path: Path = path, barrier: threading.Barrier = barrier) -> None:
+            barrier.wait()
+            try:
+                with _exclusive_log_lock(path):
+                    pass
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=take) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    assert not errors, errors[:3]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="byte locks conflict with writes only on Windows")
+def test_placeholder_write_under_a_held_byte_lock_is_skipped_not_raised(tmp_path: Path) -> None:
+    """Deterministic form of the race: another opener already holds the lock on byte 0 of the
+    still-empty lock file when this one writes its placeholder byte."""
+    import msvcrt
+
+    from epistemic_guard.mcp_proxy import _exclusive_log_lock
+
+    log = tmp_path / "x.jsonl"
+    lock_file = tmp_path / "x.jsonl.lock"
+    other = lock_file.open("a+b", buffering=0)
+    try:
+        msvcrt.locking(other.fileno(), msvcrt.LK_NBLCK, 1)  # held, file still empty
+        with pytest.raises(ProvenanceError, match="Timed out"):
+            with _exclusive_log_lock(log, timeout_s=0.2):
+                pass
+        msvcrt.locking(other.fileno(), msvcrt.LK_UNLCK, 1)
+    finally:
+        other.close()
+    with _exclusive_log_lock(log, timeout_s=1.0):
+        pass

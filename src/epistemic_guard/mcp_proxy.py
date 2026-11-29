@@ -154,12 +154,16 @@ def _exclusive_log_lock(log_path: Path, *, timeout_s: float = 10.0) -> Iterator[
     """Acquire an OS-level exclusive lock on `<log_path>.lock` across worker processes."""
     lock_file = log_path.parent / f"{log_path.name}.lock"
     lock_file.parent.mkdir(parents=True, exist_ok=True)
-    handle = lock_file.open("a+b")
+    # Unbuffered, so a refused write leaves nothing pending to fail again on close.
+    handle = lock_file.open("a+b", buffering=0)
     try:
         handle.seek(0, os.SEEK_END)
         if handle.tell() == 0:
-            handle.write(b"\x00")
-            handle.flush()
+            # The byte is only a placeholder for the lock. On Windows another opener may already
+            # hold the lock on byte 0 by now, and writing under it is refused (PermissionError);
+            # locking does not need the byte to exist, so a refused write is skipped.
+            with contextlib.suppress(OSError):
+                handle.write(b"\x00")
         deadline = time.monotonic() + timeout_s
         locked = False
         while True:

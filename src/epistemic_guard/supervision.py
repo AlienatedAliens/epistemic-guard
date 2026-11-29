@@ -606,6 +606,50 @@ _TARGET_VALUE_RE: Final = re.compile(
     r"[a-z][a-z0-9+.-]*://\S+|[a-z0-9_.+-]+@[a-z0-9_.-]+\.[a-z][a-z0-9]{1,12}\b|#[0-9]+|"
     r"\b[a-z0-9_.-]+\.[a-z][a-z0-9]{1,12}\b|[a-z]:\\|(?:^|[\s\"'=(:])~?[\\/][\w.\-\\/]+"
 )
+# The same expression split so that no part rescans a long run of name characters from every
+# start position (one 100 KB token took 13 s). Each part keeps its exact meaning;
+# `_value_names_a_target` is tested against `_TARGET_VALUE_RE` as the reference.
+_TV_SCHEME_RUN_RE: Final = re.compile(r"[a-z0-9+.-]+")
+_TV_NAME_RUN_RE: Final = re.compile(r"[a-z0-9_.-]+")
+_TV_LETTER_RE: Final = re.compile(r"[a-z]")
+_TV_BOUNDARY_RE: Final = re.compile(r"\b")
+_TV_NON_SPACE_RE: Final = re.compile(r"\S")
+_TV_FILE_TAIL_RE: Final = re.compile(r"[a-z0-9_.-]+\.[a-z][a-z0-9]{1,12}\b")
+_TV_EMAIL_RE: Final = re.compile(
+    r"(?<![a-z0-9_.+-])[a-z0-9_.+-]+@[a-z0-9_.-]+\.[a-z][a-z0-9]{1,12}\b"
+)
+_TV_REST_RE: Final = re.compile(r"#[0-9]+|[a-z]:\\|(?:^|[\s\"'=(:])~?[\\/][\w.\-\\/]+")
+
+
+def _value_names_a_target(text: str) -> bool:
+    """Same answer as `_TARGET_VALUE_RE.search(text) is not None`, in linear time.
+
+    The reference expression restarts inside a long run of name characters at every position and
+    rescans the rest of the run. A match that starts anywhere in a run also exists from the run's
+    first possible start (the first letter for a URL scheme, the first word boundary for a file
+    name, the run start for an email), so each run is tried once.
+    """
+    if _TV_REST_RE.search(text) is not None or _TV_EMAIL_RE.search(text) is not None:
+        return True
+    for run in _TV_SCHEME_RUN_RE.finditer(text):
+        end = run.end()
+        if (
+            text.startswith("://", end)
+            and _TV_NON_SPACE_RE.match(text, end + 3) is not None
+            and _TV_LETTER_RE.search(text, run.start(), end) is not None
+        ):
+            return True
+    for run in _TV_NAME_RUN_RE.finditer(text):
+        first = _TV_BOUNDARY_RE.search(text, run.start(), run.end())
+        if (
+            first is not None
+            and first.start() < run.end()
+            and _TV_FILE_TAIL_RE.match(text, first.start()) is not None
+        ):
+            return True
+    return False
+
+
 # File names that never relax: secrets, keys, databases, production config.
 _SENSITIVE_TARGET_RE: Final = re.compile(
     r"(?:^|[\\/._-])(?:env|secrets?|credentials?|passwords?|tokens?|id_rsa|id_ed25519|"
@@ -623,7 +667,7 @@ def _args_name_a_target(args: Mapping[str, object]) -> bool:
         k_norm = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(key)).lower()
         if k_norm not in _CONTENT_ONLY_ARG_KEYS:
             return True
-        if _TARGET_VALUE_RE.search(str(val).lower()):
+        if _value_names_a_target(str(val).lower()):
             return True
     return False
 

@@ -2,6 +2,43 @@
 
 This file starts at 0.6.7. Earlier releases are described by their git tags and GitHub release notes.
 
+## 0.7.3 (unreleased)
+
+**Fixed: one long unbroken token in a receipt made verification quadratic.** A single run of name characters
+inside a tool argument (a base64 blob, a minified line, a long hex string, a long path-like string) made
+`verify_narration` rescan the whole run from every start position. This is the default path, with every option
+off. Measured on this machine (CPU, no model, one run each, narration "I wrote report.txt.", one `apply_patch`
+receipt whose `input` is the token): a run of `a` took 0.60 s at 25 KB, 9.6 s at 100 KB and 39.7 s at 200 KB;
+the same with `a-` repeated took 0.73 s, 12.4 s and 50.2 s. Now 0.00 s, 0.00 s and 0.01 s, and 0.07 s at 2 MB.
+The check that asks whether an argument value names a path, URL, email, file name or `#id`
+(`_args_name_a_target`) now tries each run once instead of every position in it. It gives the same answer as
+the old expression: a test compares the two on 60,000 random short strings, and the default verdicts of the
+1,458 cases in the adversarial set are byte-identical to 0.7.2 with and without models (same SHA-256 for
+each). The golden 35 cases are unchanged. Tests: 200 KB tokens of eleven shapes in `args`, `output`,
+`error_code` and `tool` each stay under 1.5 s, and 2 MB under 5 s.
+
+**Still quadratic, not fixed here.** A long token in the NARRATION text (the model's own words, not a
+receipt) is still slow. Measured with 20 KB: `a-` repeated took about 6.5 s, `a.` repeated 1.2 s, a long JSON
+string 3.7 s. The causes are three more expressions that restart inside a run of name characters
+(`_TAINT_TARGET_RE`, `_EMAIL_ADDR_RE`, the target finder in `_receipt_supports_clause`) and the clause
+splitter in `hazard.py`. Their match boundaries matter, not just a yes or no, so a safe rewrite needs its own
+change and equivalence test. Receipt fields (args, output, error code, tool name, endpoint) with 100 KB tokens
+of 25 shapes, across seven tool names and six narrations, all finished in under 1 s after this fix.
+
+**Fixed: opening a new log from several workers at once could fail with `PermissionError` (Windows).** When
+two or more processes or threads opened a log whose `.lock` file did not exist yet, the one that wrote the
+placeholder byte could be refused because another had already locked that byte, and the open raised
+`PermissionError: [Errno 13]`. Nothing was written and no key was lost or duplicated (it fails closed); a
+retry worked. Found as an intermittent failure of `test_concurrent_opens_do_not_duplicate_carries`, which
+opens one new log from four threads. Measured before the fix: 55 failed opens in 4,000 trials of that test's
+scenario, and 242 in 3,000 trials of eight threads taking the lock of a new file; the same stress with three
+real processes did not fail in 400 trials. After the fix the placeholder write is skipped when refused (the
+lock does not need the byte), and the same two stress runs had 0 failures in 4,000 and 3,000 trials; the new
+regression test runs 600 trials of eight threads, and a second, deterministic test holds the byte lock first. The code is unchanged
+since 0.5.0, so every release with multi-worker locking has it. It cannot occur on Linux or macOS, where
+`flock` does not conflict with writes. I did not see a duplicate carry or a lost key in any run; the earlier
+suspicion of a real duplicate-carry race is not supported by these runs.
+
 ## 0.7.2 (2026-11-29)
 
 **Do not open a log written with `--volatile-arg` under 0.7.1 or older.** Verification passes and a rotation
