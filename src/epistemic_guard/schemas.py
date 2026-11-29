@@ -800,7 +800,7 @@ class ClaimTestsProvenance(BaseModel):
     judgment: it does not affect `is_valid` or `verdict_status`.
     """
 
-    # "agent_written_test_files" or "no_agent_written_test_files_seen" (not a clean bill)
+    # "agent_written_test_files" or "no_test_file_writes_seen_in_path_args" (not a clean bill)
     status: str
     test_run_call_id: str = ""
     agent_written_files: list[str] = Field(default_factory=list)
