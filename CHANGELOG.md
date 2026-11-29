@@ -2,7 +2,7 @@
 
 This file starts at 0.6.7. Earlier releases are described by their git tags and GitHub release notes.
 
-## 0.7.2 (unreleased)
+## 0.7.2 (2026-11-29)
 
 **Do not open a log written with `--volatile-arg` under 0.7.1 or older.** Verification passes and a rotation
 carries the value, and nothing is forwarded, but every retry, even a byte-identical one or one for an in-doubt
