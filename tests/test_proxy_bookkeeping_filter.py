@@ -17,6 +17,7 @@ from epistemic_guard import ReceiptSupervisor
 from epistemic_guard.cli import main as cli_main
 from epistemic_guard.http_proxy import McpStreamableHttpProxy
 from epistemic_guard.mcp_proxy import (
+    OPERATION_CARRY_CODE,
     OPERATION_INTENT_CLEARED_CODE,
     OPERATION_INTENT_CODE,
     OPERATION_INTENT_TOOL,
@@ -56,7 +57,11 @@ CASES = [
 
 def test_constants_match_proxy() -> None:
     assert PROXY_BOOKKEEPING_TOOL == OPERATION_INTENT_TOOL
-    assert {OPERATION_INTENT_CODE, OPERATION_INTENT_CLEARED_CODE} == PROXY_BOOKKEEPING_ERROR_CODES
+    assert {
+        OPERATION_INTENT_CODE,
+        OPERATION_INTENT_CLEARED_CODE,
+        OPERATION_CARRY_CODE,
+    } == PROXY_BOOKKEEPING_ERROR_CODES
 
 
 def test_filter_only_drops_bookkeeping() -> None:

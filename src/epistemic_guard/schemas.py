@@ -987,12 +987,15 @@ class WebEvidentiaryBurden(BaseModel):
 
 
 PROXY_BOOKKEEPING_TOOL = "operation_intent"
-PROXY_BOOKKEEPING_ERROR_CODES = frozenset({"operation_intent", "operation_intent_cleared"})
+PROXY_BOOKKEEPING_ERROR_CODES = frozenset(
+    {"operation_intent", "operation_intent_cleared", "operation_carry"}
+)
 
 
 def is_proxy_bookkeeping_receipt(receipt: ToolReceipt) -> bool:
     """True for receipts the HTTP proxy writes only to track an operation key (intent opened,
-    intent cleared or carried forward). They are not tool calls and must never reach a supervisor.
+    intent cleared or carried forward, or a completed operation copied into a rotated log). They
+    are not tool calls and must never reach a supervisor.
     """
     return (
         receipt.tool == PROXY_BOOKKEEPING_TOOL

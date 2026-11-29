@@ -2,6 +2,47 @@
 
 This file starts at 0.6.7. Earlier releases are described by their git tags and GitHub release notes.
 
+## 0.7.1 (unreleased)
+
+**Older readers and logs that contain carry entries.** A rotated log (`--prev-log`) now holds
+`operation_carry` receipts. Verification of such a log passes in 0.7.0 and earlier: the entries are
+ordinary signed receipts and no new signed field is involved (unlike `independence_basis`). What differs is
+supervision: 0.7.0 and earlier do not know the `operation_carry` code, so a supervisor fed such a log
+without a filter sees them as failed, not-executed receipts of a tool named `operation_intent`. From 0.7.1 they
+are filtered with the other proxy bookkeeping (`supervision_receipts`, `ReceiptLogVerification.supervision_receipts`,
+the CLI and the MCP server). An older proxy that opens a 0.7.1 log as `--prev-log` reads a carry as a completed
+key and replays the cached result; its receipt id lookup then returns the carry record, not the original
+(read from the code, not run). Upgrade readers before the first rotation with 0.7.1.
+
+**Fixed: replay protection held for exactly one rotation.** A key completed in log 0 was found in log 1
+(opened with `--prev-log` log 0) but not in log 2 (`--prev-log` log 1), because a rotated log was seeded from
+its direct predecessor only and carried forward only OPEN intents. A same-key retry two rotations later was
+forwarded again, a second write. Every release with `--prev-log` since the 0.6.5 rotation fix is affected,
+including 0.6.8 and 0.7.0. An open (in-doubt) intent was already carried and is unchanged.
+
+**The fix.** Opening a log with `prev_log_path` now writes one `operation_carry` receipt per completed key of
+the predecessor (committed successes and committed failures, including keys closed by
+`resolve-intent --outcome executed`), signed by the new log's key. Each carries the original signed receipt
+(as JSON in `args`), `operation_key`, `operation_input_sha256` and `cached_rpc_result`, so a log is
+self-sufficient and replay, receipt-id lookup (`lookup_receipt_or_operation`) and `GET /receipts/<key>` work
+at any rotation depth. A carry that is itself carried is unwrapped to the original, so there are no nested
+copies. Opening the same log again does not duplicate carries. A carry is bookkeeping, never a tool call: it
+is `ok=False`, `executed=False`, tool `operation_intent`, and is excluded from supervision like intent records,
+so it adds no execution and no receipt to a verdict. `verify_receipt_log_file` counts it in `entry_count`
+because it is a real log entry. The replayed receipt keeps its original call id and signature (signed by the
+original log's key); the Merkle root in a recovery response is that of the carry entry in the current log.
+
+**Cost.** Each rotation adds one entry per completed key ever seen, so a log's size grows with the number of
+distinct keys in the whole chain, not with the current period's traffic. There is no bound or expiry. A
+deployment with very many keys per period should rotate rarely. As before, `cached_rpc_result` is a field of
+the log entry that the entry signature does not cover (it is not part of the signed receipt).
+
+**Unchanged, stated plainly.** The arguments hash covers the full canonical arguments, so a retry with a
+regenerated timestamp or any other changed argument gets 409 (`-32602`,
+`idempotency_parameter_mismatch`); that is documented behaviour and this release does not change it.
+Receipt ids of un-keyed receipts from logs older than the direct predecessor are still not resolvable. No
+verdict status or `is_valid` changes, and default supervision output is identical to 0.7.0.
+
 ## 0.7.0 (2026-11-29)
 
 **Downgrade hazard, read first.** A receipt that carries `independence_basis` is signed with that field. A

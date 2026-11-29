@@ -33,7 +33,12 @@ from epistemic_guard.exceptions import (
 )
 from epistemic_guard.provenance import DomainSigner, ProvenanceGate
 from epistemic_guard.result_status import ResultStatus, classify_tool_result
-from epistemic_guard.schemas import Provenance, ToolReceipt, supervision_receipts
+from epistemic_guard.schemas import (
+    Provenance,
+    ToolReceipt,
+    is_proxy_bookkeeping_receipt,
+    supervision_receipts,
+)
 from epistemic_guard.store import MerkleReceiptLog
 from epistemic_guard.tool_pins import load_tool_pins, save_tool_pins
 from epistemic_guard.web_filters import clean_scraped_passage, cluster_near_duplicate_sources
@@ -58,6 +63,9 @@ _GENESIS_CHAIN_HEX: Final[str] = "0" * 64
 OPERATION_INTENT_CODE: Final[str] = "operation_intent"
 OPERATION_INTENT_TOOL: Final[str] = "operation_intent"
 OPERATION_INTENT_CLEARED_CODE: Final[str] = "operation_intent_cleared"
+# A completed operation copied into a rotated log (0.7.1) so the new log is self-sufficient.
+OPERATION_CARRY_CODE: Final[str] = "operation_carry"
+_CARRIED_RECEIPT_ARG: Final[str] = "carried_receipt_json"
 
 
 def _scrub_child_env(env: Mapping[str, str]) -> dict[str, str]:
@@ -741,6 +749,8 @@ class ReceiptLogWriter:
         self._unsafe_reason = ""
         self._open_intents: dict[str, ReceiptLogEntry] = {}
         self._prev_origin_intents: dict[str, ReceiptLogEntry] = {}
+        # Completed operations seeded from the predecessor log and not yet present in this log.
+        self._prev_origin_completed: dict[str, ReceiptLogEntry] = {}
         self._id_index: dict[str, ReceiptLogEntry] = {}
         self._synced_lines = 0
 
@@ -752,11 +762,7 @@ class ReceiptLogWriter:
                 if not line.strip():
                     continue
                 prev_entry = ReceiptLogEntry.model_validate_json(line)
-                self._id_index[prev_entry.receipt.call_id] = prev_entry
-                if isinstance(prev_entry.aer1, Mapping) and isinstance(
-                    prev_entry.aer1.get("id"), str
-                ):
-                    self._id_index[str(prev_entry.aer1["id"])] = prev_entry
+                self._register_ids(prev_entry)
                 self._index_operation(prev_entry, from_prev=True)
 
         with _exclusive_log_lock(self.log_path):
@@ -784,6 +790,29 @@ class ReceiptLogWriter:
                 ),
                 operation_key=key,
                 operation_input_sha256=prev_intent.operation_input_sha256,
+            )
+
+        # Rotation: every completed operation of the predecessor is copied into this log, so the
+        # log is self-sufficient and replay protection does not end after one rotation. The copy
+        # is bookkeeping (see `is_proxy_bookkeeping_receipt`), never a tool call.
+        for key, done in list(self._prev_origin_completed.items()):
+            self.append(
+                ToolReceipt(
+                    call_id=f"op-carry-{uuid4().hex[:12]}",
+                    tool=OPERATION_INTENT_TOOL,
+                    ok=False,
+                    executed=False,
+                    error_code=OPERATION_CARRY_CODE,
+                    args={_CARRIED_RECEIPT_ARG: done.receipt.model_dump_json()},
+                    output=(
+                        f"Completed operation_key={key!r} carried forward from the previous "
+                        "log; this is a copy, not a new tool call."
+                    ),
+                    endpoint_id=done.receipt.endpoint_id,
+                ),
+                operation_key=key,
+                operation_input_sha256=done.operation_input_sha256,
+                cached_rpc_result=done.cached_rpc_result,
             )
 
     def resolve_intent(
@@ -933,11 +962,37 @@ class ReceiptLogWriter:
             ):
                 raise MerkleTamperError(f"Existing receipt log failed Merkle check at seq={idx}.")
             self._seen_call_ids.add(entry.receipt.call_id)
-            self._id_index[entry.receipt.call_id] = entry
-            if isinstance(entry.aer1, Mapping) and isinstance(entry.aer1.get("id"), str):
-                self._id_index[str(entry.aer1["id"])] = entry
+            self._register_ids(entry)
             self._index_operation(entry)
         self._synced_lines = len(raw_lines)
+
+    @staticmethod
+    def _unwrap_carry(entry: ReceiptLogEntry) -> ReceiptLogEntry | None:
+        """For an `operation_carry` entry, the entry as the original log recorded it (its receipt
+        and ids restored, replay fields kept); None if the copy is unreadable. Other entries are
+        returned as they are.
+        """
+        if entry.receipt.error_code != OPERATION_CARRY_CODE:
+            return entry
+        raw = entry.receipt.args.get(_CARRIED_RECEIPT_ARG)
+        if not isinstance(raw, str):
+            return None
+        try:
+            orig = ToolReceipt.model_validate_json(raw)
+        except ValueError:
+            return None
+        return entry.model_copy(
+            update={"receipt": orig, "aer1": orig.to_aer1() if entry.aer1 is not None else None}
+        )
+
+    def _register_ids(self, entry: ReceiptLogEntry) -> None:
+        """Index an entry by receipt id and AER-1 id; a carry is also found by the original ids."""
+        for e in (entry, self._unwrap_carry(entry)):
+            if e is None:
+                continue
+            self._id_index[e.receipt.call_id] = e
+            if isinstance(e.aer1, Mapping) and isinstance(e.aer1.get("id"), str):
+                self._id_index[str(e.aer1["id"])] = e
 
     def _index_operation(self, entry: ReceiptLogEntry, *, from_prev: bool = False) -> None:
         """Update the operation-key indexes for one entry (caller holds the writer lock).
@@ -966,8 +1021,20 @@ class ReceiptLogWriter:
             self._open_intents.pop(key, None)
             self._prev_origin_intents.pop(key, None)
             return
+        if code == OPERATION_CARRY_CODE:
+            unwrapped = self._unwrap_carry(entry)
+            if unwrapped is None or is_proxy_bookkeeping_receipt(unwrapped.receipt):
+                return
+            entry = unwrapped
         if key not in self._op_index:
             self._op_index[key] = entry
+            if from_prev:
+                self._prev_origin_completed[key] = entry
+        elif not from_prev and key in self._prev_origin_completed:
+            # This log now holds the key itself (a carry written by an earlier open).
+            self._op_index[key] = entry
+        if not from_prev:
+            self._prev_origin_completed.pop(key, None)
         self._open_intents.pop(key, None)
         self._prev_origin_intents.pop(key, None)
 
@@ -1126,9 +1193,7 @@ class ReceiptLogWriter:
                 raise
             self._synced_lines += 1
             self._index_operation(entry)
-            self._id_index[signed.call_id] = entry
-            if isinstance(entry.aer1, Mapping) and isinstance(entry.aer1.get("id"), str):
-                self._id_index[str(entry.aer1["id"])] = entry
+            self._register_ids(entry)
             if fsync_error is not None:
                 # The line is in the log (and indexed); only its durability is unconfirmed.
                 raise fsync_error
