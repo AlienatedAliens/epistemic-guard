@@ -53,30 +53,65 @@ def tier_rank(tier: str) -> int:
     return _RANK.get(tier or UNTIERED, _RANK[UNTIERED])
 
 
-def declared_independent(rcpt: ToolReceipt) -> bool:
-    """True when `rcpt` carries a declared basis that passes the MECHANICAL consistency check:
-    the basis names who controls the observation point, what it read, and at least one thing it is
-    independent of, and does not list the receipt's own `endpoint_id` among those. Nothing else is
-    checked; the declaration itself is never verified.
+def _norm_ref(raw: str) -> str:
+    return raw.strip().casefold().rstrip("/")
+
+
+def basis_check(rcpt: ToolReceipt) -> tuple[str, str]:
+    """`(status, note)` for the receipt's declared basis: ("none", ""), ("declared", "") or
+    ("inconsistent", reason). Only MECHANICAL consistency is checked: the basis names who controls
+    the observation point, what it read, and at least one non-blank thing it is independent of, and
+    does not list the receipt's own `endpoint_id` (compared trimmed, case-folded, without a trailing
+    slash). The declaration itself is never verified.
     """
     b = rcpt.independence_basis
     if b is None:
-        return False
-    if not b.controlled_by.strip() or not b.observed.strip() or not b.independent_of:
-        return False
-    return not (rcpt.endpoint_id and rcpt.endpoint_id in b.independent_of)
+        return "none", ""
+    problems: list[str] = []
+    if not b.controlled_by.strip():
+        problems.append("controlled_by is empty")
+    if not b.observed.strip():
+        problems.append("observed is empty")
+    refs = {_norm_ref(x) for x in b.independent_of if x.strip()}
+    if not refs:
+        problems.append("independent_of names nothing")
+    elif rcpt.endpoint_id and _norm_ref(rcpt.endpoint_id) in refs:
+        problems.append("independent_of lists the receipt's own endpoint_id")
+    if problems:
+        return "inconsistent", "; ".join(problems)
+    return "declared", ""
+
+
+def declared_independent(rcpt: ToolReceipt) -> bool:
+    """True only for a declared basis that passed `basis_check`."""
+    return basis_check(rcpt)[0] == "declared"
 
 
 def _source_key(rcpt: ToolReceipt) -> str:
     return f"endpoint:{rcpt.endpoint_id}" if rcpt.endpoint_id else f"call:{rcpt.call_id}"
 
 
-def tier_text(tier: str, *, declared: bool) -> str:
-    """Wording for a tier. A tier that rests on a declaration never reads as plain 'independent'."""
+def tier_text(tier: str, *, status: str = "none", note: str = "") -> str:
+    """Wording for a tier. The only qualifier a declaration can add is "declared independent by the
+    deployer", and only for a passing declaration on `independently_verified`; a rejected one is
+    named as rejected. Plain "independent" is never produced.
+    """
     name = TIER_ORDER[tier_rank(tier)]
-    if name == "independently_verified" and declared:
-        return f"independently_verified ({DECLARED_INDEPENDENT_TEXT})"
-    return name
+    quals: list[str] = []
+    if status == "declared" and name == "independently_verified":
+        quals.append(DECLARED_INDEPENDENT_TEXT)
+    if note:
+        quals.append(f"independence declaration rejected: {note}")
+    return f"{name} ({'; '.join(quals)})" if quals else name
+
+
+def _basis_summary(refs: Sequence[GroundingReceiptRef]) -> tuple[str, str]:
+    notes = sorted({r.basis_note for r in refs if r.basis_status == "inconsistent"})
+    if any(r.basis_status == "declared" for r in refs):
+        return "declared", "; ".join(notes)
+    if notes:
+        return "inconsistent", "; ".join(notes)
+    return "none", ""
 
 
 def build_part(part: str, receipts: Sequence[ToolReceipt]) -> ClaimPartGrounding:
@@ -86,20 +121,29 @@ def build_part(part: str, receipts: Sequence[ToolReceipt]) -> ClaimPartGrounding
         seen.setdefault(r.call_id, r)
     uniq = list(seen.values())
     best = max((tier_rank(r.evidence_tier) for r in uniq), default=tier_rank(""))
-    return ClaimPartGrounding(
-        part=part,
-        receipts=[
+    refs = []
+    for r in uniq:
+        status, note = basis_check(r)
+        refs.append(
             GroundingReceiptRef(
                 call_id=r.call_id,
                 tool=r.tool,
                 endpoint_id=r.endpoint_id,
                 evidence_tier=r.evidence_tier,
-                declared_independent=declared_independent(r),
+                basis_status=status,
+                basis_note=note,
             )
-            for r in uniq
-        ],
+        )
+    top = [ref for ref in refs if tier_rank(ref.evidence_tier) == best]
+    p_status, p_note = _basis_summary(top)
+    return ClaimPartGrounding(
+        part=part,
+        receipts=refs,
         independent_sources=len({_source_key(r) for r in uniq}),
         tier=TIER_ORDER[best],
+        tier_text=tier_text(TIER_ORDER[best], status=p_status, note=p_note),
+        basis_status=p_status,
+        basis_note=p_note,
     )
 
 
@@ -117,11 +161,20 @@ def build_claim_grounding(
     call_ids = list(dict.fromkeys(ref.call_id for bp in built for ref in bp.receipts))
     weakest = ""
     weakest_text = ""
+    w_status, w_note = "none", ""
     if built:
-        weak = min(built, key=lambda bp: tier_rank(bp.tier))
-        weakest = weak.tier
-        top = [r for r in weak.receipts if tier_rank(r.evidence_tier) == tier_rank(weak.tier)]
-        weakest_text = tier_text(weakest, declared=any(r.declared_independent for r in top))
+        low = min(tier_rank(bp.tier) for bp in built)
+        tied = [bp for bp in built if tier_rank(bp.tier) == low]  # every part at the weakest rank
+        weakest = TIER_ORDER[low]
+        statuses = {bp.basis_status for bp in tied}
+        if "none" in statuses:
+            w_status = "none"
+        elif "inconsistent" in statuses:
+            w_status = "inconsistent"
+        else:
+            w_status = "declared"
+        w_note = "; ".join(sorted({bp.basis_note for bp in tied if bp.basis_note}))
+        weakest_text = tier_text(weakest, status=w_status, note=w_note)
     return ClaimGrounding(
         text=text,
         start_char=start_char,
@@ -131,6 +184,8 @@ def build_claim_grounding(
         grounding_call_ids=call_ids,
         weakest_tier=weakest,
         weakest_tier_text=weakest_text,
+        weakest_basis_status=w_status,
+        weakest_basis_note=w_note,
         tests_provenance=tests_provenance,
     )
 

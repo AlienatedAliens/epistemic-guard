@@ -772,10 +772,11 @@ class GroundingReceiptRef(BaseModel):
     tool: str
     endpoint_id: str = ""
     evidence_tier: str = ""  # as recorded on the receipt; "" when the receipt carries none
-    # True only when the receipt carries a deployer-declared basis that passed the mechanical
-    # check. A declaration, not a verified fact: always render as "declared independent by the
-    # deployer".
-    declared_independent: bool = False
+    # "none" (no basis on the receipt), "declared" (a deployer declaration that passed the
+    # mechanical consistency check; a declaration, not a verified fact) or "inconsistent" (it failed
+    # the check; `basis_note` says why, and the declaration is ignored).
+    basis_status: str = "none"
+    basis_note: str = ""
 
 
 class ClaimPartGrounding(BaseModel):
@@ -787,6 +788,11 @@ class ClaimPartGrounding(BaseModel):
     # source; a receipt with no endpoint_id is its own source.
     independent_sources: int = 0
     tier: str = ""  # strongest tier among `receipts` (see `epistemic_guard.grounding`)
+    # Wording for `tier`, and the declaration status of the receipts that set it: "declared" if any
+    # of them passed the consistency check, else "inconsistent" if any failed it, else "none".
+    tier_text: str = ""
+    basis_status: str = "none"
+    basis_note: str = ""
 
 
 class ClaimTestsProvenance(BaseModel):
@@ -813,6 +819,12 @@ class ClaimGrounding(BaseModel):
     # Weakest link across `parts` of each part's strongest tier; "" when nothing was recorded.
     weakest_tier: str = ""
     weakest_tier_text: str = ""  # human wording; says "declared independent by the deployer"
+    # Declaration status of the weakest part(s), independent of clause order: "none" if ANY part
+    # tied at the weakest tier lacks a passing declaration; "inconsistent" if every tied part has
+    # one but
+    # some failed the check; "declared" only if every tied part has a passing declaration.
+    weakest_basis_status: str = "none"
+    weakest_basis_note: str = ""
     tests_provenance: ClaimTestsProvenance | None = None
 
 

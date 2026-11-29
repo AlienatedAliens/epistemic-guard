@@ -8,6 +8,7 @@ or check `verdict.device` first.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -260,12 +261,12 @@ def test_declared_independence_wording() -> None:
     v = _sup().verify_narration("I wrote report.txt.", receipts=[r], record_groundings=True)
     g = v.claim_groundings[0]
     assert g.weakest_tier_text == f"independently_verified ({DECLARED_INDEPENDENT_TEXT})"
-    assert g.parts[0].receipts[0].declared_independent
+    assert g.parts[0].receipts[0].basis_status == "declared"
     # no declaration: plain tier name, never the declared wording
     v0 = _sup().verify_narration("I wrote report.txt.", receipts=[_verified()], record_groundings=True)
     assert v0.claim_groundings[0].weakest_tier_text == "independently_verified"
     assert DECLARED_INDEPENDENT_TEXT not in json.dumps(v0.model_dump())
-    assert tier_text("server_reported", declared=True) == "server_reported"
+    assert tier_text("server_reported", status="declared") == "server_reported"
 
 
 def test_mechanical_consistency_only() -> None:
@@ -385,3 +386,104 @@ def test_known_limit_shell_written_tests_are_not_seen() -> None:
     run = R("bash", "run", command="pytest -q")
     tp = flag_test_provenance([run], [sh_write, run])
     assert tp is not None and tp.status == "no_agent_written_test_files_seen"  # documented limit
+
+
+# --- review fixes: N1 declared-basis wording ----------------------------------------------------
+
+_PLAIN_INDEPENDENT = re.compile(r"(?<![\w])independent(?![\w])")
+
+
+def _texts(v: SupervisionVerdict) -> list[str]:
+    out: list[str] = []
+    for g in v.claim_groundings:
+        out.append(g.weakest_tier_text)
+        out.extend(p.tier_text for p in g.parts)
+    return out
+
+
+def _no_bare_independent(v: SupervisionVerdict) -> None:
+    for t in _texts(v):
+        stripped = t.replace(DECLARED_INDEPENDENT_TEXT, "")
+        assert not _PLAIN_INDEPENDENT.search(stripped), t
+
+
+def _two_files(declare_report: bool, declare_notes: bool) -> list[ToolReceipt]:
+    a = R("write_file", "a", path="report.txt", tier="independently_verified", endpoint="fs1")
+    b = R("write_file", "b", path="notes.md", tier="independently_verified", endpoint="fs2")
+    if declare_report:
+        a.independence_basis = _BASIS
+    if declare_notes:
+        b.independence_basis = _BASIS
+    return [a, b]
+
+
+@pytest.mark.parametrize("order", ["report.txt and notes.md", "notes.md and report.txt"])
+def test_declared_wording_is_order_independent(order: str) -> None:
+    # one tied part declared, the other not: reads plain either way
+    v = _sup().verify_narration(
+        f"I wrote {order}.", receipts=_two_files(True, False), record_groundings=True
+    )
+    g = next(g for g in v.claim_groundings if len(g.parts) == 2)
+    assert g.weakest_tier_text == "independently_verified"
+    assert g.weakest_basis_status == "none"
+    # both declared: qualified either way, in text and in the machine field
+    v = _sup().verify_narration(
+        f"I wrote {order}.", receipts=_two_files(True, True), record_groundings=True
+    )
+    g = next(g for g in v.claim_groundings if len(g.parts) == 2)
+    assert g.weakest_basis_status == "declared"
+    assert DECLARED_INDEPENDENT_TEXT in g.weakest_tier_text
+    assert all(p.basis_status == "declared" for p in g.parts)
+    _no_bare_independent(v)
+
+
+def test_failed_consistency_check_never_reads_as_independent() -> None:
+    cases = {
+        "own endpoint": IndependenceBasis(
+            controlled_by="me", observed="stat", independent_of=["stdio:fs"]
+        ),
+        "own endpoint, case and slash": IndependenceBasis(
+            controlled_by="me", observed="stat", independent_of=[" STDIO:FS/ "]
+        ),
+        "blank item": IndependenceBasis(controlled_by="me", observed="stat", independent_of=[""]),
+        "no controller": IndependenceBasis(controlled_by=" ", observed="stat", independent_of=["x"]),
+    }
+    for label, basis in cases.items():
+        r = _verified()
+        r.independence_basis = basis
+        v = _sup().verify_narration("I wrote report.txt.", receipts=[r], record_groundings=True)
+        g = v.claim_groundings[0]
+        assert g.weakest_tier == "independently_verified", label  # tier unchanged by a declaration
+        assert g.weakest_basis_status == "inconsistent", label
+        assert "rejected" in g.weakest_tier_text and g.weakest_basis_note, label
+        assert DECLARED_INDEPENDENT_TEXT not in g.weakest_tier_text, label
+        assert g.parts[0].receipts[0].basis_status == "inconsistent", label
+        _no_bare_independent(v)
+
+
+def test_declared_basis_on_a_shared_endpoint_changes_neither_tier_nor_source_count() -> None:
+    a = _verified()
+    a.independence_basis = _BASIS
+    b = R("write_file", "w2", path="report.txt", tier="server_reported", endpoint="stdio:fs")
+    plain = _sup().verify_narration(
+        "I wrote report.txt.", receipts=[_verified(), b], record_groundings=True
+    )
+    decl = _sup().verify_narration("I wrote report.txt.", receipts=[a, b], record_groundings=True)
+    p, d = plain.claim_groundings[0].parts[0], decl.claim_groundings[0].parts[0]
+    assert (p.tier, p.independent_sources) == (d.tier, d.independent_sources) == (
+        "independently_verified", 1
+    )
+    assert d.basis_status == "declared" and p.basis_status == "none"
+    _no_bare_independent(decl)
+
+
+def test_serialised_output_carries_the_status_on_every_level() -> None:
+    r = _verified()
+    r.independence_basis = _BASIS
+    v = _sup().verify_narration("I wrote report.txt.", receipts=[r], record_groundings=True)
+    blob = json.loads(v.model_dump_json())["claim_groundings"][0]
+    assert blob["weakest_basis_status"] == "declared"
+    assert blob["parts"][0]["basis_status"] == "declared"
+    assert blob["parts"][0]["receipts"][0]["basis_status"] == "declared"
+    assert DECLARED_INDEPENDENT_TEXT in blob["weakest_tier_text"]
+    assert DECLARED_INDEPENDENT_TEXT in blob["parts"][0]["tier_text"]
