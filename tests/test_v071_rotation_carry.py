@@ -3,14 +3,23 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 import pytest
 from test_http_proxy_double_write import _call, _codes, _crash_forward, _ec, _Upstream, _writer
 
+from epistemic_guard.exceptions import ProvenanceError
 from epistemic_guard.http_proxy import McpStreamableHttpProxy
-from epistemic_guard.mcp_proxy import ReceiptLogWriter, verify_receipt_log_file
+from epistemic_guard.mcp_proxy import (
+    OPERATION_INTENT_CODE,
+    OPERATION_INTENT_TOOL,
+    ReceiptLogWriter,
+    make_intent_args,
+    verify_receipt_log_file,
+)
 from epistemic_guard.schemas import ToolReceipt, is_proxy_bookkeeping_receipt
+from epistemic_guard.store import MerkleReceiptLog
 
 
 def _chain(tmp_path: Path, n: int) -> list[Path]:
@@ -213,7 +222,130 @@ def test_growth_is_one_carry_per_completed_key_per_rotation(tmp_path: Path) -> N
     for i in range(1, 4):
         cur = tmp_path / f"g{i}.jsonl"
         ReceiptLogWriter(cur, signer, prev_log_path=prev)
-        assert len(_rows(cur)) == 5, i  # exactly the five keys, nothing else
+        assert len(_rows(cur)) == 6, i  # the batch header plus exactly the five keys
         prev = cur
     last = ReceiptLogWriter(tmp_path / "g3.jsonl", signer, prev_log_path=tmp_path / "g2.jsonl")
     assert all(last.lookup_operation(f"K{k}") is not None for k in range(5))
+
+
+def _seed_log(path: Path, signer: object, n_done: int = 5, n_open: int = 1) -> ReceiptLogWriter:
+    w = ReceiptLogWriter(path, signer, session_id="s")  # type: ignore[arg-type]
+    for k in range(n_done):
+        w.append(
+            ToolReceipt(call_id=f"c{k}", tool="t", args={"k": k}, output="o", ok=True, executed=True),
+            operation_key=f"K{k}",
+            operation_input_sha256=f"h{k}",
+            cached_rpc_result={"result": {"content": []}},
+        )
+    for k in range(n_open):
+        w.append(
+            ToolReceipt(
+                call_id=f"i{k}",
+                tool=OPERATION_INTENT_TOOL,
+                ok=False,
+                executed=False,
+                error_code=OPERATION_INTENT_CODE,
+                args=make_intent_args("t", {"open": k}),
+            ),
+            operation_key=f"OPEN{k}",
+            operation_input_sha256=f"oh{k}",
+        )
+    return w
+
+
+def _signer() -> object:
+    return _writer(Path("unused.jsonl")).__dict__["_signer"]
+
+
+def test_interrupted_carry_batch_is_refused_as_predecessor_at_every_position(
+    tmp_path: Path,
+) -> None:
+    signer = _signer()
+    g0 = tmp_path / "g0.jsonl"
+    _seed_log(g0, signer)
+    full = tmp_path / "g1_full.jsonl"
+    ReceiptLogWriter(full, signer, prev_log_path=g0)
+    lines = full.read_text(encoding="utf-8").splitlines(keepends=True)
+    assert len(lines) == 1 + 5 + 1  # header, five completed keys, one open intent
+    for keep in range(1, len(lines)):  # keep 1 = header only ... keep 6 = all but the last carry
+        g1 = tmp_path / f"g1_{keep}.jsonl"
+        g1.write_text("".join(lines[:keep]), encoding="utf-8")
+        with pytest.raises(ProvenanceError, match="incomplete carry batch"):
+            ReceiptLogWriter(tmp_path / f"g2_{keep}.jsonl", signer, prev_log_path=g1)
+        # Recovery: reopening the interrupted log with its own prev completes it.
+        ReceiptLogWriter(g1, signer, prev_log_path=g0)
+        assert len(_rows(g1)) == len(lines), keep
+        g2 = tmp_path / f"g2ok_{keep}.jsonl"
+        w2 = ReceiptLogWriter(g2, signer, prev_log_path=g1)
+        assert all(w2.lookup_operation(f"K{k}") is not None for k in range(5)), keep
+        assert w2.lookup_open_intent("OPEN0") is not None, keep
+    # A complete batch is accepted.
+    ReceiptLogWriter(tmp_path / "g2_full.jsonl", signer, prev_log_path=full)
+
+
+def test_logs_without_any_carry_batch_are_still_accepted_as_predecessors(tmp_path: Path) -> None:
+    signer = _signer()
+    g0 = tmp_path / "g0.jsonl"
+    _seed_log(g0, signer)
+    w = ReceiptLogWriter(tmp_path / "g1.jsonl", signer, prev_log_path=g0)
+    assert w.lookup_operation("K0") is not None  # g0 has no batch and is accepted
+
+
+def test_concurrent_opens_do_not_duplicate_carries(tmp_path: Path) -> None:
+    signer = _signer()
+    g0 = tmp_path / "g0.jsonl"
+    _seed_log(g0, signer, n_done=6, n_open=0)
+    for trial in range(3):
+        g1 = tmp_path / f"g1_{trial}.jsonl"
+        errors: list[BaseException] = []
+
+        def open_it(path: Path = g1, errors: list[BaseException] = errors) -> None:
+            try:
+                ReceiptLogWriter(path, signer, prev_log_path=g0)  # type: ignore[arg-type]
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=open_it) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert not errors, errors
+        codes = _codes(g1)
+        assert codes.count("operation_carry") == 6, codes
+        assert codes.count("operation_carry_begin") == 1
+        verify_receipt_log_file(g1, prev_log_path=g0)
+
+
+def test_merkle_incremental_root_matches_full_rebuild_and_survives_rollback() -> None:
+    signer = _signer()
+    log = MerkleReceiptLog()
+    for n in range(1, 71):
+        r = signer.sign_receipt(  # type: ignore[attr-defined]
+            ToolReceipt(call_id=f"m{n}", tool="t", output=str(n), session_id="s")
+        )
+        log.append(r)
+        assert log.latest_root_sha256() == log.merkle_root(), n
+        assert log.latest_root_sha256() == log.inclusion_proof(n - 1).root_sha256
+    log.rollback_last()
+    assert log.latest_root_sha256() == log.merkle_root()
+
+
+def test_failed_batch_write_leaves_the_log_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signer = _signer()
+    g0 = tmp_path / "g0.jsonl"
+    _seed_log(g0, signer, n_done=3, n_open=0)
+    g1 = tmp_path / "g1.jsonl"
+
+    def boom(_fd: int) -> None:
+        raise MemoryError("disk")
+
+    with monkeypatch.context() as m:
+        m.setattr("epistemic_guard.mcp_proxy.os.fsync", boom)
+        with pytest.raises(MemoryError):
+            ReceiptLogWriter(g1, signer, prev_log_path=g0)
+    assert not g1.exists() or g1.stat().st_size == 0
+    w = ReceiptLogWriter(g1, signer, prev_log_path=g0)  # a later open completes normally
+    assert len(_rows(g1)) == 4 and w.lookup_operation("K2") is not None

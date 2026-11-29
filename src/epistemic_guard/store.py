@@ -65,6 +65,9 @@ class MerkleReceiptLog:
         self._receipts: list[ToolReceipt] = []
         self._leaf_hashes: list[bytes] = []
         self._chain_hashes: list[str] = []
+        # Perfect-subtree roots (hash, leaf count) of the current tree, largest first; lets the
+        # root be read in O(log n) after each append instead of rebuilding the tree.
+        self._peaks: list[tuple[bytes, int]] = []
 
     def __len__(self) -> int:
         return len(self._receipts)
@@ -92,7 +95,30 @@ class MerkleReceiptLog:
         self._receipts.append(receipt)
         self._leaf_hashes.append(lh)
         self._chain_hashes.append(chain_digest)
+        self._push_peak(lh)
         return chain_digest
+
+    def _push_peak(self, leaf: bytes) -> None:
+        self._peaks.append((leaf, 1))
+        while len(self._peaks) >= 2 and self._peaks[-1][1] == self._peaks[-2][1]:
+            right, size = self._peaks.pop()
+            left, _ = self._peaks.pop()
+            self._peaks.append((_node_hash(left, right), size * 2))
+
+    def latest_leaf_sha256(self) -> str:
+        """Leaf hash (hex) of the most recently appended receipt."""
+        if not self._leaf_hashes:
+            raise MerkleTamperError("Log is empty.")
+        return self._leaf_hashes[-1].hex()
+
+    def latest_root_sha256(self) -> str:
+        """Merkle root (hex) of everything appended so far, in O(log n); same as `merkle_root()`."""
+        if not self._peaks:
+            return hashlib.sha256(b"").hexdigest()
+        acc = self._peaks[-1][0]
+        for peak, _ in reversed(self._peaks[:-1]):
+            acc = _node_hash(peak, acc)
+        return acc.hex()
 
     def rollback_last(self) -> None:
         """Undo the most recent `append` (used when persisting that entry failed)."""
@@ -101,6 +127,9 @@ class MerkleReceiptLog:
         self._receipts.pop()
         self._leaf_hashes.pop()
         self._chain_hashes.pop()
+        self._peaks = []
+        for lh in self._leaf_hashes:
+            self._push_peak(lh)
 
     def merkle_root(self) -> str:
         """Compute the RFC 6962 binary Merkle root over all recorded receipts."""

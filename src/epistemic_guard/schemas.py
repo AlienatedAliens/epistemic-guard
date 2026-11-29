@@ -988,7 +988,7 @@ class WebEvidentiaryBurden(BaseModel):
 
 PROXY_BOOKKEEPING_TOOL = "operation_intent"
 PROXY_BOOKKEEPING_ERROR_CODES = frozenset(
-    {"operation_intent", "operation_intent_cleared", "operation_carry"}
+    {"operation_intent", "operation_intent_cleared", "operation_carry", "operation_carry_begin"}
 )
 
 

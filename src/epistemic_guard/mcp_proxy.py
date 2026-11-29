@@ -66,6 +66,41 @@ OPERATION_INTENT_CLEARED_CODE: Final[str] = "operation_intent_cleared"
 # A completed operation copied into a rotated log (0.7.1) so the new log is self-sufficient.
 OPERATION_CARRY_CODE: Final[str] = "operation_carry"
 _CARRIED_RECEIPT_ARG: Final[str] = "carried_receipt_json"
+# First record of a carry batch: says how many carries follow, so a predecessor whose start-up was
+# interrupted part-way is detected instead of silently losing keys.
+OPERATION_CARRY_BEGIN_CODE: Final[str] = "operation_carry_begin"
+_CARRY_COUNT_ARG: Final[str] = "carry_count"
+_INTENT_CARRY_PREFIX: Final[str] = "intent-carry-"
+
+
+def _is_carry_receipt(receipt: ToolReceipt) -> bool:
+    """A record copied from a predecessor log: a completed key or a still-open intent."""
+    return receipt.error_code == OPERATION_CARRY_CODE or (
+        receipt.error_code == OPERATION_INTENT_CODE
+        and receipt.call_id.startswith(_INTENT_CARRY_PREFIX)
+    )
+
+
+def _check_predecessor_complete(entries: Sequence[ReceiptLogEntry], path: Path | str) -> None:
+    """Refuse a predecessor whose carry batch was interrupted (some keys would be lost)."""
+    expected: int | None = None
+    carried = 0
+    for e in entries:
+        if e.receipt.error_code == OPERATION_CARRY_BEGIN_CODE:
+            raw = e.receipt.args.get(_CARRY_COUNT_ARG)
+            expected = int(raw) if isinstance(raw, int | float | str) and str(raw).isdigit() else -1
+        elif _is_carry_receipt(e.receipt):
+            carried += 1
+    has_completed_carry = any(e.receipt.error_code == OPERATION_CARRY_CODE for e in entries)
+    if expected is None and not has_completed_carry:
+        return  # a log with no 0.7.1 carry batch (including every log written before 0.7.1)
+    if expected is None or carried != expected:
+        raise ProvenanceError(
+            f"prev_log_path {str(path)!r} has an incomplete carry batch (found {carried} of "
+            f"{expected if expected is not None else 'an unrecorded number of'} carried records): "
+            "its start-up was interrupted, so keys would be lost. Reopen that log with its own "
+            "--prev-log first (this completes it), then rotate again."
+        )
 
 
 def _scrub_child_env(env: Mapping[str, str]) -> dict[str, str]:
@@ -751,6 +786,8 @@ class ReceiptLogWriter:
         self._prev_origin_intents: dict[str, ReceiptLogEntry] = {}
         # Completed operations seeded from the predecessor log and not yet present in this log.
         self._prev_origin_completed: dict[str, ReceiptLogEntry] = {}
+        # Count announced by this log's own `operation_carry_begin` record (None: none written).
+        self._carry_header: int | None = None
         self._id_index: dict[str, ReceiptLogEntry] = {}
         self._synced_lines = 0
 
@@ -758,10 +795,11 @@ class ReceiptLogWriter:
         # so log/key rotation (`--prev-log`) preserves A5 recovery and idempotent retry protection.
         if prev_log_path is not None:
             prev_raw = Path(prev_log_path).read_text(encoding="utf-8").splitlines()
-            for line in prev_raw:
-                if not line.strip():
-                    continue
-                prev_entry = ReceiptLogEntry.model_validate_json(line)
+            prev_entries = [
+                ReceiptLogEntry.model_validate_json(line) for line in prev_raw if line.strip()
+            ]
+            _check_predecessor_complete(prev_entries, prev_log_path)
+            for prev_entry in prev_entries:
                 self._register_ids(prev_entry)
                 self._index_operation(prev_entry, from_prev=True)
 
@@ -771,49 +809,187 @@ class ReceiptLogWriter:
             elif self.log_path.exists() and self.log_path.stat().st_size > 0:
                 self._sync_from_disk_locked(prev_log_requested=prev_log_path is not None)
 
-        # Rotation: an intent still open in the predecessor log must not be lost when this log
-        # becomes the new head, or a third-generation proxy would forward the call again.
-        for key, prev_intent in list(self._prev_origin_intents.items()):
-            self.append(
-                ToolReceipt(
-                    call_id=f"intent-carry-{uuid4().hex[:12]}",
-                    tool=OPERATION_INTENT_TOOL,
-                    ok=False,
-                    executed=False,
-                    error_code=OPERATION_INTENT_CODE,
-                    args=dict(prev_intent.receipt.args),
-                    output=(
-                        f"Open intent for operation_key={key!r} carried forward from the "
-                        "previous log."
-                    ),
-                    endpoint_id=prev_intent.receipt.endpoint_id,
-                ),
-                operation_key=key,
-                operation_input_sha256=prev_intent.operation_input_sha256,
-            )
+        self._write_carry_batch()
 
-        # Rotation: every completed operation of the predecessor is copied into this log, so the
-        # log is self-sufficient and replay protection does not end after one rotation. The copy
-        # is bookkeeping (see `is_proxy_bookkeeping_receipt`), never a tool call.
-        for key, done in list(self._prev_origin_completed.items()):
-            self.append(
-                ToolReceipt(
-                    call_id=f"op-carry-{uuid4().hex[:12]}",
+    def _write_carry_batch(self) -> None:
+        """Copy what the predecessor log holds into this log, as one batch under the file lock.
+
+        An intent still open in the predecessor must not be lost when this log becomes the new head,
+        and every completed key must stay findable, or a later generation would forward the call
+        again. The batch is `operation_carry_begin` (the count) followed by the carries, written
+        with one write and one fsync. The pending set is computed after re-reading the log under
+        the exclusive lock, so simultaneous opens, or a re-open after an interrupted start-up,
+        write only what is still missing and never duplicate.
+        """
+        if not self._prev_origin_intents and not self._prev_origin_completed:
+            return
+        with self._lock, _exclusive_log_lock(self.log_path):
+            if self._unsafe_reason:
+                raise OSError(
+                    f"Receipt log writer is closed to further writes ({self._unsafe_reason})."
+                )
+            self._sync_from_disk_locked()
+            batch: list[tuple[ToolReceipt, str, str | None, dict[str, object] | None]] = []
+            for key, prev_intent in self._prev_origin_intents.items():
+                batch.append(
+                    (
+                        ToolReceipt(
+                            call_id=f"{_INTENT_CARRY_PREFIX}{uuid4().hex[:12]}",
+                            tool=OPERATION_INTENT_TOOL,
+                            ok=False,
+                            executed=False,
+                            error_code=OPERATION_INTENT_CODE,
+                            args=dict(prev_intent.receipt.args),
+                            output=(
+                                f"Open intent for operation_key={key!r} carried forward from "
+                                "the previous log."
+                            ),
+                            endpoint_id=prev_intent.receipt.endpoint_id,
+                        ),
+                        key,
+                        prev_intent.operation_input_sha256,
+                        None,
+                    )
+                )
+            for key, done in self._prev_origin_completed.items():
+                batch.append(
+                    (
+                        ToolReceipt(
+                            call_id=f"op-carry-{uuid4().hex[:12]}",
+                            tool=OPERATION_INTENT_TOOL,
+                            ok=False,
+                            executed=False,
+                            error_code=OPERATION_CARRY_CODE,
+                            args={_CARRIED_RECEIPT_ARG: done.receipt.model_dump_json()},
+                            output=(
+                                f"Completed operation_key={key!r} carried forward from the "
+                                "previous log; this is a copy, not a new tool call."
+                            ),
+                            endpoint_id=done.receipt.endpoint_id,
+                        ),
+                        key,
+                        done.operation_input_sha256,
+                        done.cached_rpc_result,
+                    )
+                )
+            if not batch:
+                return
+            if self._carry_header is None:
+                header = ToolReceipt(
+                    call_id=f"op-carry-begin-{uuid4().hex[:12]}",
                     tool=OPERATION_INTENT_TOOL,
                     ok=False,
                     executed=False,
-                    error_code=OPERATION_CARRY_CODE,
-                    args={_CARRIED_RECEIPT_ARG: done.receipt.model_dump_json()},
-                    output=(
-                        f"Completed operation_key={key!r} carried forward from the previous "
-                        "log; this is a copy, not a new tool call."
-                    ),
-                    endpoint_id=done.receipt.endpoint_id,
-                ),
-                operation_key=key,
-                operation_input_sha256=done.operation_input_sha256,
-                cached_rpc_result=done.cached_rpc_result,
+                    error_code=OPERATION_CARRY_BEGIN_CODE,
+                    args={_CARRY_COUNT_ARG: len(batch)},
+                    output=f"{len(batch)} records carried forward from the previous log follow.",
+                )
+                batch.insert(0, (header, "", None, None))
+            self._append_many_locked(batch)
+
+    def _append_many_locked(
+        self,
+        items: Sequence[tuple[ToolReceipt, str, str | None, dict[str, object] | None]],
+    ) -> list[ReceiptLogEntry]:
+        """Sign and write several records with one write and one fsync (caller holds both locks).
+
+        All or nothing in memory: if the write fails, the Merkle log, the call-id set and the file
+        tail are put back as they were.
+        """
+        signed_list: list[ToolReceipt] = []
+        batch_ids: set[str] = set()
+        for receipt, _k, _h, _c in items:
+            if receipt.session_id and receipt.session_id != self._session_id:
+                raise ProvenanceError(
+                    f"Receipt session_id={receipt.session_id!r} conflicts with writer "
+                    f"session_id={self._session_id!r}."
+                )
+            prepared = (
+                receipt
+                if receipt.session_id
+                else receipt.model_copy(update={"session_id": self._session_id})
             )
+            signed = self._signer.sign_receipt(prepared)
+            if signed.call_id in self._seen_call_ids or signed.call_id in batch_ids:
+                raise MerkleTamperError(
+                    f"Duplicate receipt call_id {signed.call_id!r} in active receipt log."
+                )
+            batch_ids.add(signed.call_id)
+            signed_list.append(signed)
+        entries: list[ReceiptLogEntry] = []
+        lines: list[str] = []
+        appended = 0
+        size_before: int | None = None
+        try:
+            size_before = self.log_path.stat().st_size if self.log_path.exists() else 0
+            for signed, (_r, key, input_sha, cached) in zip(signed_list, items, strict=True):
+                seq = len(self._merkle)
+                chain_sha = self._merkle.append(signed)
+                appended += 1
+                leaf = self._merkle.latest_leaf_sha256()
+                root = self._merkle.latest_root_sha256()
+                prev_anchor = (
+                    self._initial_chain_hash
+                    if seq == 0 and self._initial_chain_hash != _GENESIS_CHAIN_HEX
+                    else None
+                )
+                entry_sig = self._signer.sign_log_entry(
+                    seq=seq,
+                    session_id=signed.session_id,
+                    leaf_sha256=leaf,
+                    prev_chain_sha256=prev_anchor or _GENESIS_CHAIN_HEX,
+                    chain_sha256=chain_sha,
+                    merkle_root=root,
+                )
+                clean_op = key.strip() or None
+                entry = ReceiptLogEntry(
+                    seq=seq,
+                    receipt=signed,
+                    public_key_hex=self._pubkey_hex,
+                    leaf_sha256=leaf,
+                    chain_sha256=chain_sha,
+                    merkle_root=root,
+                    entry_signature=entry_sig,
+                    prev_chain_sha256=prev_anchor,
+                    aer1=signed.to_aer1() if self._include_aer1 else None,
+                    operation_key=clean_op,
+                    operation_input_sha256=input_sha if clean_op else None,
+                    cached_rpc_result=cached if clean_op else None,
+                )
+                entries.append(entry)
+                lines.append(
+                    json.dumps(
+                        entry.model_dump(exclude_none=True),
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        allow_nan=False,
+                    )
+                    + "\n"
+                )
+            with self.log_path.open("a", encoding="utf-8") as handle:
+                handle.write("".join(lines))
+                handle.flush()
+                with contextlib.suppress(OSError):
+                    os.fsync(handle.fileno())
+        except BaseException:
+            for _ in range(appended):
+                self._merkle.rollback_last()
+            try:
+                if (
+                    size_before is not None
+                    and self.log_path.exists()
+                    and self.log_path.stat().st_size > size_before
+                ):
+                    os.truncate(self.log_path, size_before)
+            except OSError as trunc_exc:
+                self._unsafe_reason = f"log tail could not be restored: {trunc_exc}"
+            raise
+        for signed, entry in zip(signed_list, entries, strict=True):
+            self._seen_call_ids.add(signed.call_id)
+            self._synced_lines += 1
+            self._index_operation(entry)
+            self._register_ids(entry)
+        return entries
 
     def resolve_intent(
         self, operation_key: str, outcome: str, *, note: str = ""
@@ -954,11 +1130,10 @@ class ReceiptLogWriter:
                 entry_signature=entry.entry_signature,
             )
             chain_sha = self._merkle.append(entry.receipt)
-            proof = self._merkle.inclusion_proof(idx)
             if (
-                proof.leaf_sha256 != entry.leaf_sha256
+                self._merkle.latest_leaf_sha256() != entry.leaf_sha256
                 or chain_sha != entry.chain_sha256
-                or proof.root_sha256 != entry.merkle_root
+                or self._merkle.latest_root_sha256() != entry.merkle_root
             ):
                 raise MerkleTamperError(f"Existing receipt log failed Merkle check at seq={idx}.")
             self._seen_call_ids.add(entry.receipt.call_id)
@@ -1001,6 +1176,11 @@ class ReceiptLogWriter:
         a later committed entry for the same key, or an `operation_intent_cleared` marker,
         closes the intent. An intent that is still open is an in-doubt operation.
         """
+        if entry.receipt.error_code == OPERATION_CARRY_BEGIN_CODE:
+            if not from_prev:
+                raw = entry.receipt.args.get(_CARRY_COUNT_ARG)
+                self._carry_header = raw if isinstance(raw, int) else -1
+            return
         key = entry.operation_key
         if not key:
             return
@@ -1130,7 +1310,8 @@ class ReceiptLogWriter:
             fsync_error: OSError | None = None
             try:
                 size_before = self.log_path.stat().st_size if self.log_path.exists() else 0
-                proof = self._merkle.inclusion_proof(seq)
+                leaf_sha = self._merkle.latest_leaf_sha256()
+                root_sha = self._merkle.latest_root_sha256()
                 prev_anchor = (
                     self._initial_chain_hash
                     if seq == 0 and self._initial_chain_hash != _GENESIS_CHAIN_HEX
@@ -1139,10 +1320,10 @@ class ReceiptLogWriter:
                 entry_sig = self._signer.sign_log_entry(
                     seq=seq,
                     session_id=signed.session_id,
-                    leaf_sha256=proof.leaf_sha256,
+                    leaf_sha256=leaf_sha,
                     prev_chain_sha256=prev_anchor or _GENESIS_CHAIN_HEX,
                     chain_sha256=chain_sha,
-                    merkle_root=proof.root_sha256,
+                    merkle_root=root_sha,
                 )
                 clean_op = (
                     operation_key.strip() if operation_key and operation_key.strip() else None
@@ -1151,9 +1332,9 @@ class ReceiptLogWriter:
                     seq=seq,
                     receipt=signed,
                     public_key_hex=self._pubkey_hex,
-                    leaf_sha256=proof.leaf_sha256,
+                    leaf_sha256=leaf_sha,
                     chain_sha256=chain_sha,
-                    merkle_root=proof.root_sha256,
+                    merkle_root=root_sha,
                     entry_signature=entry_sig,
                     prev_chain_sha256=prev_anchor,
                     aer1=signed.to_aer1() if self._include_aer1 else None,
@@ -1322,12 +1503,11 @@ def verify_receipt_log_file(
         )
         chain_sha = merkle.append(entry.receipt)
         seen_call_ids.add(entry.receipt.call_id)
-        proof = merkle.inclusion_proof(idx)
-        if proof.leaf_sha256 != entry.leaf_sha256:
+        if merkle.latest_leaf_sha256() != entry.leaf_sha256:
             raise MerkleTamperError(f"Leaf SHA-256 mismatch at seq={idx}.")
         if chain_sha != entry.chain_sha256:
             raise MerkleTamperError(f"Chain SHA-256 mismatch at seq={idx}.")
-        if proof.root_sha256 != entry.merkle_root:
+        if merkle.latest_root_sha256() != entry.merkle_root:
             raise MerkleTamperError(f"Merkle root mismatch at seq={idx}.")
 
     return ReceiptLogVerification(

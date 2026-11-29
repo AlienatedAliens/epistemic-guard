@@ -756,7 +756,11 @@ def test_honest_narration_stays_verified_over_keyed_logs(
         pb = McpStreamableHttpProxy(up.url, wb)
         pb.resolve_operation("K-c", "not-executed")
         _call(pb, "K-c", rid=2, path="report.txt")
-        assert _codes(b)[:2] == ["operation_intent", "operation_intent_cleared"]
+        assert _codes(b)[:3] == [
+            "operation_carry_begin",
+            "operation_intent",
+            "operation_intent_cleared",
+        ]
         assert _verdict(b, narr, prompt, wb._pubkey_hex) == (True, "verified")
     finally:
         up.close()
