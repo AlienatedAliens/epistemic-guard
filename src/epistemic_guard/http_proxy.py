@@ -28,6 +28,10 @@ Double-write protection for keyed `tools/call` requests (0.6.9):
   `{"replayed": true, "receipt_id": <original call id>}` in addition to the replay headers; a fresh
   result does not. A replayed JSON-RPC `error` has no `result`, so only the headers mark it.
 * Intent entries use tool `operation_intent` so they do not read as a call to the real tool.
+* Volatile arguments (opt-in, `volatile_args=[...]` / `--volatile-arg`, 0.7.2; default off, so
+  hashes, refusals and logs are as in 0.7.1). Declared fields are left out of the retry comparison
+  only; see `epistemic_guard.volatile_args`. A retry that differs only in them replays the original
+  result with `X-Epistemic-Guard-Volatile-Args: ignored`.
 """
 
 from __future__ import annotations
@@ -41,7 +45,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 from uuid import uuid4
@@ -64,6 +68,7 @@ from epistemic_guard.mcp_proxy import (
 )
 from epistemic_guard.schemas import ToolReceipt
 from epistemic_guard.tool_pins import load_tool_pins, save_tool_pins
+from epistemic_guard.volatile_args import VolatileDeclaration, compare_operation_hash
 
 _META_OP_KEYS: Final[tuple[str, ...]] = (
     "operation_key",
@@ -231,7 +236,9 @@ class McpStreamableHttpProxy:
         pin_file: Path | str | None = None,
         inflight_timeout_s: float = 120.0,
         replay_marker: bool = False,
+        volatile_args: Sequence[str] | None = None,
     ) -> None:
+        self._volatile = VolatileDeclaration.parse(volatile_args)
         parsed = urllib.parse.urlsplit(upstream_url.strip())
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError(
@@ -483,36 +490,60 @@ class McpStreamableHttpProxy:
         args_map: dict[str, str | int | float | bool],
         tool_def_sha: str,
         rpc_id: object,
+        *,
+        declaration_changed: bool = False,
     ) -> tuple[int, dict[str, str], bytes]:
         conflict_cid = self._next_call_id("http-conflict")
+        code_name = (
+            "volatile_declaration_changed"
+            if declaration_changed
+            else "idempotency_parameter_mismatch"
+        )
         self.writer.append(
             ToolReceipt(
                 call_id=conflict_cid,
                 tool=tool_name,
                 ok=False,
                 executed=False,
-                error_code="idempotency_parameter_mismatch",
+                error_code=code_name,
                 args=args_map,
                 output=(
-                    f"Operation key {op_key!r} already bound to a different "
+                    f"Operation key {op_key!r} was first recorded under a different "
+                    "volatile-argument declaration; the arguments are not comparable."
+                    if declaration_changed
+                    else f"Operation key {op_key!r} already bound to a different "
                     "tool/argument commitment."
                 ),
                 tool_definition_sha256=tool_def_sha,
                 endpoint_id=self.upstream_url,
             )
         )
+        if declaration_changed:
+            message = (
+                f"Operation key {op_key!r} was refused and NOT executed: it was first recorded "
+                "under a different --volatile-arg declaration, so these arguments cannot be "
+                "compared with the original. Retry with the SAME arguments and the SAME key "
+                "to get the original result, or ask the operator."
+            )
+        else:
+            message = (
+                f"Idempotency binding mismatch for operation_key={op_key!r}: "
+                "parameters differ from original committed request. This retry was refused and "
+                "NOT executed. Retry with the SAME arguments and the SAME key to get the "
+                "original result; do not send changed arguments under a new key unless you "
+                "intend a separate, second operation."
+            )
         conflict_rpc = {
             "jsonrpc": "2.0",
             "id": rpc_id,
             "error": {
                 "code": -32602,
-                "message": (
-                    f"Idempotency binding mismatch for operation_key={op_key!r}: "
-                    "parameters differ from original committed request."
-                ),
+                "message": message,
                 "data": {
-                    "error_code": "idempotency_parameter_mismatch",
+                    "error_code": code_name,
                     "operation_key": op_key,
+                    "executed": False,
+                    "retry_with_same_arguments": True,
                 },
             },
         }
@@ -520,7 +551,11 @@ class McpStreamableHttpProxy:
             409,
             {
                 "Content-Type": "application/json",
-                "X-Epistemic-Guard-Outcome": "conflict_parameter_mismatch",
+                "X-Epistemic-Guard-Outcome": (
+                    "conflict_volatile_declaration_changed"
+                    if declaration_changed
+                    else "conflict_parameter_mismatch"
+                ),
                 "X-Epistemic-Guard-Idempotency": "conflict",
             },
             json.dumps(conflict_rpc, separators=(",", ":")).encode("utf-8"),
@@ -748,6 +783,9 @@ class McpStreamableHttpProxy:
         args_map: dict[str, str | int | float | bool] = {}
         op_key: str | None = None
         input_sha: str | None = None
+        full_sha: str | None = None
+        reduced_sha: str | None = None
+        raw_args: object = None
         tool_def_sha = ""
 
         if is_single_map and method == "tools/call" and self.writer.closed_reason:
@@ -778,6 +816,7 @@ class McpStreamableHttpProxy:
                 rname = params.get("name")
                 tool_name = rname if isinstance(rname, str) and rname else "<missing_tool_name>"
                 rargs = params.get("arguments")
+                raw_args = rargs
                 if isinstance(rargs, Mapping):
                     args_map = {str(k): _coerce_scalar(v) for k, v in rargs.items()}
                 elif rargs is not None:
@@ -830,14 +869,38 @@ class McpStreamableHttpProxy:
 
             op_key = _extract_operation_key(parsed_req, hdrs)
             if op_key is not None:
-                input_sha = _canonical_operation_input_sha256(tool_name, args_map)
+                full_sha = _canonical_operation_input_sha256(tool_name, args_map)
+                vol = self._volatile
+                if vol is None:
+                    input_sha = full_sha
+                else:
+                    red_map = args_map
+                    if isinstance(raw_args, Mapping):
+                        red_map = {
+                            str(k): _coerce_scalar(v)
+                            for k, v in vol.reduce(tool_name, raw_args).items()
+                        }
+                    reduced_sha = _canonical_operation_input_sha256(tool_name, red_map)
+                    input_sha = vol.stored_hash(full_sha, reduced_sha)
                 prior = self.writer.lookup_operation(op_key)
                 if prior is not None:
                     # A2: Mismatched tool/parameter retry under existing operation key -> 409
-                    if prior.operation_input_sha256 != input_sha:
+                    verdict = compare_operation_hash(
+                        prior.operation_input_sha256,
+                        full_sha,
+                        fingerprint=vol.fingerprint if vol else None,
+                        reduced_sha=reduced_sha,
+                    )
+                    if verdict in {"mismatch", "declaration_changed"}:
                         return self._conflict_response(
-                            op_key, tool_name, args_map, tool_def_sha, rpc_id
+                            op_key,
+                            tool_name,
+                            args_map,
+                            tool_def_sha,
+                            rpc_id,
+                            declaration_changed=verdict == "declaration_changed",
                         )
+                    volatile_ignored = verdict == "same_volatile"
 
                     # A1 & A4: Identical retry -> replay committed outcome with 0 new executions
                     replayed_rpc: dict[str, object]
@@ -859,25 +922,31 @@ class McpStreamableHttpProxy:
                         new_res = dict(res_obj)
                         meta = new_res.get("_meta")
                         new_meta = dict(meta) if isinstance(meta, Mapping) else {}
-                        new_meta["epistemic_guard"] = {
+                        marker: dict[str, object] = {
                             "replayed": True,
                             "receipt_id": prior.receipt.call_id,
                         }
+                        if volatile_ignored:
+                            marker["volatile_args_ignored"] = True
+                        new_meta["epistemic_guard"] = marker
                         new_res["_meta"] = new_meta
                         replayed_rpc["result"] = new_res
                     aer1_doc = (
                         prior.aer1 if prior.aer1 is not None else prior.receipt.to_aer1()
                     )
+                    replay_headers = {
+                        "Content-Type": "application/json",
+                        "X-Epistemic-Guard-Replayed": "true",
+                        "X-Epistemic-Guard-Idempotency": "hit",
+                        "X-Epistemic-Guard-Receipt-Id": prior.receipt.call_id,
+                        "X-Epistemic-Guard-Output-Sha256": prior.receipt.output_sha256,
+                        "X-Epistemic-Guard-Aer1-Output-Hash": str(aer1_doc["output_hash"]),
+                    }
+                    if volatile_ignored:
+                        replay_headers["X-Epistemic-Guard-Volatile-Args"] = "ignored"
                     return (
                         200,
-                        {
-                            "Content-Type": "application/json",
-                            "X-Epistemic-Guard-Replayed": "true",
-                            "X-Epistemic-Guard-Idempotency": "hit",
-                            "X-Epistemic-Guard-Receipt-Id": prior.receipt.call_id,
-                            "X-Epistemic-Guard-Output-Sha256": prior.receipt.output_sha256,
-                            "X-Epistemic-Guard-Aer1-Output-Hash": str(aer1_doc["output_hash"]),
-                        },
+                        replay_headers,
                         json.dumps(replayed_rpc, separators=(",", ":")).encode("utf-8"),
                     )
 
@@ -885,9 +954,20 @@ class McpStreamableHttpProxy:
                     idem_status = "miss"
                     open_intent = self.writer.lookup_open_intent(op_key)
                     if open_intent is not None:
-                        if open_intent.operation_input_sha256 != input_sha:
+                        open_verdict = compare_operation_hash(
+                            open_intent.operation_input_sha256,
+                            full_sha,
+                            fingerprint=vol.fingerprint if vol else None,
+                            reduced_sha=reduced_sha,
+                        )
+                        if open_verdict in {"mismatch", "declaration_changed"}:
                             return self._conflict_response(
-                                op_key, tool_name, args_map, tool_def_sha, rpc_id
+                                op_key,
+                                tool_name,
+                                args_map,
+                                tool_def_sha,
+                                rpc_id,
+                                declaration_changed=open_verdict == "declaration_changed",
                             )
                         return self._in_doubt_response(
                             op_key, tool_name, args_map, tool_def_sha, rpc_id
@@ -1217,6 +1297,7 @@ def run_mcp_http_proxy(
     timeout_s: float = 30.0,
     pin_file: Path | str | None = None,
     replay_marker: bool = False,
+    volatile_args: Sequence[str] | None = None,
 ) -> int:
     """Run a blocking Streamable HTTP MCP receipt proxy until `KeyboardInterrupt`."""
     signer = load_or_create_mcp_signer(key_file=key_file, pubkey_out=pubkey_out)
@@ -1238,6 +1319,7 @@ def run_mcp_http_proxy(
         timeout_s=timeout_s,
         pin_file=pin_file,
         replay_marker=replay_marker,
+        volatile_args=volatile_args,
     )
     httpd = McpHttpProxyServer((host, port), proxy)
     try:

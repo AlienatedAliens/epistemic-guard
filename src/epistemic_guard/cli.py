@@ -319,6 +319,7 @@ def _cmd_mcp_http_proxy(args: argparse.Namespace) -> int:
             timeout_s=float(args.timeout),
             pin_file=args.pin_file,
             replay_marker=args.replay_marker,
+            volatile_args=args.volatile_arg or None,
         )
     except (EpistemicGuardError, OSError, ValueError) as exc:
         print(f"epistemic-guard mcp-http-proxy error: {exc}", file=sys.stderr)
@@ -1054,6 +1055,19 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "Add result._meta.epistemic_guard {replayed, receipt_id} to replayed results "
             "(default off: replay bodies are byte-identical to 0.6.8)"
+        ),
+    )
+    mhp.add_argument(
+        "--volatile-arg",
+        action="append",
+        default=None,
+        metavar="PATTERN",
+        help=(
+            "Opt in: leave this argument field out of the retry comparison, so a retry that "
+            "regenerates it (timestamp, nonce) replays the original result instead of being "
+            "refused. 'field', 'a.b.c' (nested) or 'tool:field'; repeatable; no wildcards. "
+            "Never declare a field that names the target of the call: the proxy does not check. "
+            "Default off."
         ),
     )
 

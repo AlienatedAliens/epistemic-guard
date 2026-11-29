@@ -2,6 +2,44 @@
 
 This file starts at 0.6.7. Earlier releases are described by their git tags and GitHub release notes.
 
+## 0.7.2 (unreleased)
+
+**Opt-in volatile arguments for the retry comparison (`--volatile-arg`).** Today a keyed `tools/call` is bound to
+the hash of its full canonical arguments, so a client that regenerates a timestamp or nonce on a genuine retry
+gets HTTP 409 / -32602 `idempotency_parameter_mismatch`, and an agent may read that as "fix your arguments" and
+resend under a fresh key, which is a second write. Design:
+- `mcp-http-proxy --volatile-arg PATTERN` (repeatable; `volatile_args=[...]` in `McpStreamableHttpProxy`).
+  `field`, `a.b.c` (nested objects only, never lists) or `tool:field`. Exact names only: `*`, `?`, brackets,
+  braces, empty and padded segments are refused at start-up (exit 2). A declared path absent from a request
+  removes nothing, so a field that appears or vanishes on a retry is also ignored. `wrap-config` is not changed:
+  it wraps the stdio proxy, which does no retry deduplication.
+- Declared fields leave the RETRY COMPARISON only. The request forwarded upstream, the arguments written to
+  receipts and the hashing of all other fields are unchanged.
+- No declaration (the default): hashes, stored values, the 409 / -32602 refusal and the logs are as in 0.7.1.
+  The one default-visible change is wording (below).
+- With a declaration the stored `operation_input_sha256` is `vol1:<fingerprint>:<reduced>:<full>`, the
+  reduced hash, the full hash and a fingerprint of the sorted declaration. Carries and `resolve-intent` copy the
+  value as an opaque string, so it survives any rotation depth and restart unchanged (rotation code not edited).
+- A retry compares in this order: full hash equal to the stored full hash -> replay or in-doubt, exactly as in
+  0.7.1; same fingerprint and equal reduced hash -> replay the ORIGINAL result (or the in-doubt refusal), not
+  forwarded, with header `X-Epistemic-Guard-Volatile-Args: ignored` (and `_meta.epistemic_guard.volatile_args_ignored`
+  with `--replay-marker`), set only when a declared field really differed; anything else -> 409 / -32602.
+- Declaration changed between runs (a different one, or none) and the arguments are not byte-identical: refused,
+  never forwarded, 409 / -32602 with `error_code` `volatile_declaration_changed`. Byte-identical retries still replay.
+  A key first recorded WITHOUT a declaration is never reduced after the fact: a retry that differs in any field
+  gets the normal mismatch refusal, including under a later declaration.
+- Operator responsibility: the proxy does not guess which fields are safe. Declaring an id, path, address, amount
+  or recipient lets a changed target replay the old result. It warns (`VolatileArgWarning`) on such names, which is
+  a name heuristic and not a check, and says nothing about names it does not recognise.
+- Error text (all users): the mismatch message now ends with "refused and NOT executed ... retry with the SAME
+  arguments and the SAME key; do not send changed arguments under a new key unless you intend a second
+  operation", and `error.data` gains `executed: false` and `retry_with_same_arguments: true`. HTTP status, the
+  JSON-RPC code, `error_code`, headers, receipts and logs are unchanged; only the human text and two extra data
+  keys differ. A client that matches the old message text exactly would notice.
+Not covered: a replay under the option writes no log record, so the log does not show that the retry's declared
+fields differed (the header and the optional marker are the only trace); a declared field whose change really
+alters the operation; lists (a path does not descend into them); keys that were never recorded.
+
 ## 0.7.1 (2026-11-29)
 
 **Do not mix 0.7.1 logs with 0.7.0 or older proxies or readers.** Run against 0.7.0 (the 0.7.0 source as the
