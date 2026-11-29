@@ -13,9 +13,11 @@ Rules (documented in CHANGELOG 0.7.0):
   ordinal convention chosen here, not a measured quantity. Unknown tier strings rank as `untiered`.
 * A claim has PARTS: each concrete target the clause names (file, URL, email, #id), or the clause
   as a whole when it names none. Receipts that ground the SAME part count as the strongest of their
-  tiers (corroboration never lowers a part). Different parts combine by WEAKEST LINK.
+  tiers, except that within one source only the latest receipt counts.
+  Different parts combine by WEAKEST LINK.
 * Receipts with the same non-empty `endpoint_id` are ONE source, whatever any declaration says.
-  A receipt with no `endpoint_id` is its own source. The source count is reported; it does not
+  All receipts with no `endpoint_id` are pooled into ONE unknown source.
+  The source count is reported; it does not
   alter the tier.
 """
 

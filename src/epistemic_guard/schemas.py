@@ -805,7 +805,7 @@ class ClaimPartGrounding(BaseModel):
     part: str = ""  # the concrete target the clause names ("" = the clause as a whole)
     receipts: list[GroundingReceiptRef] = Field(default_factory=list)
     # Distinct observation sources among `receipts`: receipts sharing an `endpoint_id` are ONE
-    # source; a receipt with no endpoint_id is its own source.
+    # source; all receipts with no endpoint_id are pooled into ONE unknown source.
     independent_sources: int = 0
     tier: str = ""  # strongest tier among `receipts` (see `epistemic_guard.grounding`)
     # Wording for `tier`, and the declaration status of the receipts that set it: "declared" if any
@@ -829,7 +829,9 @@ class ClaimGrounding(BaseModel):
     end_char: int
     claimed_family: str
     parts: list[ClaimPartGrounding] = Field(default_factory=list)
-    grounding_call_ids: list[str] = Field(default_factory=list)  # all parts, de-duplicated
+    # Distinct ids only, all parts: receipts sharing an id show once here (each part's `receipts`
+    # keeps every receipt in order).
+    grounding_call_ids: list[str] = Field(default_factory=list)
     # Weakest link across `parts` of each part's strongest tier; "" when nothing was recorded.
     weakest_tier: str = ""
     weakest_tier_text: str = ""  # human wording; says "declared independent by the deployer"

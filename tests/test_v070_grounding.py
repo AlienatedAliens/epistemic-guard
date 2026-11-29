@@ -1,4 +1,4 @@
-"""0.7.0 steps 1 and 2: claim-to-receipt link, weakest tier, declared basis, tests provenance.
+"""0.7.0 steps 1 and 2: claim-to-receipt link, weakest tier, declared basis.
 
 These are functional tests. They run with and without the INT8 models; cases whose outcome could
 differ between the two paths assert the grounding record only where the clause is supported on both,

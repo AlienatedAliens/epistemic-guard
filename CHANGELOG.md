@@ -49,7 +49,9 @@ classifier, the taint matcher or the CLI. No performance or accuracy figures; th
   sources that ground it, where within one source (normalised `endpoint_id`) only the LATEST receipt counts,
   receipts from the current turn are preferred over `prior_receipts`, and anything not counted is listed with
   `counted=false`. "Latest" is position in the receipt list, not time, and receipts are told apart by their
-  position, never by `call_id` (the library parsers can reuse ids). Different parts combine by weakest
+  position, never by `call_id` (the library parsers can reuse ids). `grounding_call_ids` lists distinct ids
+  only, so receipts that share an id show once there, while each part's `receipts` list keeps every receipt
+  in order. Different parts combine by weakest
   link into `weakest_tier`. For a clause that names no target, several matching receipts are not
   corroboration (they are every family-matching receipt): the part reports the WEAKEST candidate tier and
   `match_ambiguous=true`. A receipt whose arguments name no target (the relaxed path that makes a verdict
@@ -63,6 +65,7 @@ classifier, the taint matcher or the CLI. No performance or accuracy figures; th
 - **Tier order, weakest first** (a convention chosen here, documented in `epistemic_guard.grounding`, not a
   measured quantity): `effect_contradicted`, `attempted`, `probe_unobservable`, `untiered` (the receipt carries
   no tier), `server_reported`, `independently_verified`. Unknown tier strings rank as `untiered`.
+
 ### Opt-in: declared independence basis
 - `ToolReceipt.independence_basis` (`IndependenceBasis`: `controlled_by`, `observed`, `independent_of`) lets a
   deployer declare why an observation does not rest on the tool server's own report. Nothing sets it for you;
@@ -104,7 +107,6 @@ classifier, the taint matcher or the CLI. No performance or accuracy figures; th
 
 ### Not in this release
 - The tests-provenance flag (step 2c) was built and reviewed but is held back for a later release.
-
 - No disputed state, no human-refusal state, no change to any verdict status. No CLI flag or MCP tool
   parameter exposes `record_groundings` yet. `pyproject.toml` and the other version strings stay at 0.6.9
   until release.
