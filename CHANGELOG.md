@@ -2,7 +2,7 @@
 
 This file starts at 0.6.7. Earlier releases are described by their git tags and GitHub release notes.
 
-## 0.7.1 (unreleased)
+## 0.7.1 (2026-11-29)
 
 **Do not mix 0.7.1 logs with 0.7.0 or older proxies or readers.** Run against 0.7.0 (the 0.7.0 source as the
 reader, a 0.7.1-written rotated log):
