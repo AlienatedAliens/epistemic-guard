@@ -857,3 +857,24 @@ class WebEvidentiaryBurden(BaseModel):
     passage_assessments: list[PassageAssessment] = Field(default_factory=list)
     summary_tag: str = ""
     guidance: str = ""
+
+
+PROXY_BOOKKEEPING_TOOL = "operation_intent"
+PROXY_BOOKKEEPING_ERROR_CODES = frozenset({"operation_intent", "operation_intent_cleared"})
+
+
+def is_proxy_bookkeeping_receipt(receipt: ToolReceipt) -> bool:
+    """True for receipts the HTTP proxy writes only to track an operation key (intent opened,
+    intent cleared or carried forward). They are not tool calls and must never reach a supervisor.
+    """
+    return (
+        receipt.tool == PROXY_BOOKKEEPING_TOOL
+        and receipt.error_code in PROXY_BOOKKEEPING_ERROR_CODES
+    )
+
+
+def supervision_receipts(receipts: Sequence[ToolReceipt]) -> list[ToolReceipt]:
+    """`receipts` without proxy bookkeeping records; the one filter every path that loads a proxy
+    log for supervision applies before calling `ReceiptSupervisor.verify_narration`.
+    """
+    return [r for r in receipts if not is_proxy_bookkeeping_receipt(r)]

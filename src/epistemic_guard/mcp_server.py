@@ -12,7 +12,7 @@ from epistemic_guard.corroboration import corroborate_sources
 from epistemic_guard.exceptions import EpistemicGuardError, ProvenanceError
 from epistemic_guard.mcp_proxy import read_public_key_file, verify_receipt_log_file
 from epistemic_guard.provenance import ProvenanceGate
-from epistemic_guard.schemas import Provenance, ToolReceipt
+from epistemic_guard.schemas import Provenance, ToolReceipt, supervision_receipts
 from epistemic_guard.store import MerkleReceiptLog
 from epistemic_guard.supervision import ReceiptSupervisor
 
@@ -866,7 +866,7 @@ class EpistemicGuardMcpServer:
         narration = args.get("narration")
         if not isinstance(narration, str):
             raise ValueError("Missing required string argument 'narration'.")
-        receipts = _parse_receipts(args.get("receipts", []))
+        receipts = supervision_receipts(_parse_receipts(args.get("receipts", [])))
         prompt_raw = args.get("user_prompt", "")
         user_prompt = prompt_raw if isinstance(prompt_raw, str) else ""
         pinned_gate = _resolve_pinned_gate(args)

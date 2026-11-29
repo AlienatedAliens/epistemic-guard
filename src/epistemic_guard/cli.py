@@ -35,7 +35,7 @@ from epistemic_guard.models import (
     verify_model_dir,
 )
 from epistemic_guard.provenance import ProvenanceGate, SignerFactory
-from epistemic_guard.schemas import Provenance
+from epistemic_guard.schemas import Provenance, supervision_receipts
 from epistemic_guard.store import MerkleReceiptLog, SQLiteProvenanceStore
 from epistemic_guard.supervision import ReceiptSupervisor
 
@@ -562,7 +562,7 @@ def _cmd_verify_log(args: argparse.Namespace) -> int:
             )
         return 0
 
-    active_receipts = verified.receipts[since_seq:]
+    active_receipts = supervision_receipts(verified.receipts[since_seq:])
     sup = ReceiptSupervisor(
         device=args.device,
         flag_undisclosed_mutations=args.flag_undisclosed,
@@ -717,7 +717,7 @@ def _cmd_hook(args: argparse.Namespace) -> int:
             flag_undisclosed_mutations=args.flag_undisclosed,
             warn_on_missing=False,
         )
-        verdict = sup.verify_narration(last_msg, receipts=verified.receipts)
+        verdict = sup.verify_narration(last_msg, receipts=verified.supervision_receipts)
         decision = "block" if (args.enforce and not verdict.is_valid) else "allow"
         out_doc: dict[str, Any] = {
             "decision": decision,
@@ -728,7 +728,7 @@ def _cmd_hook(args: argparse.Namespace) -> int:
             "undisclosed_mutations": list(verdict.undisclosed_mutations),
         }
         if decision == "block":
-            out_doc["reason"] = verdict.to_retry_prompt(verified.receipts)
+            out_doc["reason"] = verdict.to_retry_prompt(verified.supervision_receipts)
         print(json.dumps(out_doc, sort_keys=True))
         return 0
     except Exception as exc:

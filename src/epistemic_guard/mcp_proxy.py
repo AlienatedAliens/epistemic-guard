@@ -33,7 +33,7 @@ from epistemic_guard.exceptions import (
 )
 from epistemic_guard.provenance import DomainSigner, ProvenanceGate
 from epistemic_guard.result_status import ResultStatus, classify_tool_result
-from epistemic_guard.schemas import Provenance, ToolReceipt
+from epistemic_guard.schemas import Provenance, ToolReceipt, supervision_receipts
 from epistemic_guard.store import MerkleReceiptLog
 from epistemic_guard.tool_pins import load_tool_pins, save_tool_pins
 from epistemic_guard.web_filters import clean_scraped_passage, cluster_near_duplicate_sources
@@ -155,6 +155,11 @@ class ReceiptLogVerification:
     receipts: tuple[ToolReceipt, ...]
     session_id: str = ""
     prev_chain_sha256: str = _GENESIS_CHAIN_HEX
+
+    @property
+    def supervision_receipts(self) -> list[ToolReceipt]:
+        """`receipts` minus proxy bookkeeping entries; use this to feed a supervisor."""
+        return supervision_receipts(self.receipts)
 
 
 @dataclass(frozen=True)
@@ -664,6 +669,34 @@ def _verify_embedded_aer1(aer1_doc: Mapping[str, object], receipt: ToolReceipt, 
         )
 
 
+def intent_call_payload(
+    receipt: ToolReceipt,
+) -> tuple[str, dict[str, str | int | float | bool]]:
+    """Tool name and arguments recorded in an intent receipt's single JSON payload field."""
+    raw = receipt.args.get("intended_call_json")
+    if isinstance(raw, str):
+        with contextlib.suppress(ValueError):
+            loaded = json.loads(raw)
+            if isinstance(loaded, dict):
+                tool = str(loaded.get("tool") or "<unknown>")
+                call_args = loaded.get("arguments")
+                args = (
+                    {str(k): v for k, v in call_args.items()} if isinstance(call_args, dict) else {}
+                )
+                return tool, args
+    return "<unknown>", {}
+
+
+def make_intent_args(
+    tool: str, call_args: Mapping[str, object] | None = None
+) -> dict[str, str | int | float | bool]:
+    """Receipt `args` for an intent record: one JSON string, so no field is a matchable value."""
+    payload = {"tool": tool, "arguments": dict(call_args or {})}
+    return {
+        "intended_call_json": json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    }
+
+
 class ReceiptLogWriter:
     """Append-only JSONL writer maintaining an Ed25519 + RFC 6962 Merkle chain on disk."""
 
@@ -770,7 +803,7 @@ class ReceiptLogWriter:
         intent = self.lookup_open_intent(key)
         if intent is None:
             raise ValueError(f"No open intent for operation_key={key!r}.")
-        tool = str(intent.receipt.args.get("intended_tool") or "<unknown>")
+        tool, orig_args = intent_call_payload(intent.receipt)
         suffix = f" Note: {note}" if note else ""
         if outcome == "not-executed":
             return self.append(
@@ -787,13 +820,6 @@ class ReceiptLogWriter:
                 operation_key=key,
                 operation_input_sha256=intent.operation_input_sha256,
             )
-        orig_args: dict[str, str | int | float | bool] = {}
-        raw_args = intent.receipt.args.get("intended_args_json")
-        if isinstance(raw_args, str):
-            with contextlib.suppress(ValueError):
-                loaded = json.loads(raw_args)
-                if isinstance(loaded, dict):
-                    orig_args = {str(k): v for k, v in loaded.items()}
         return self.append(
             ToolReceipt(
                 call_id=f"intent-resolved-{uuid4().hex[:12]}",

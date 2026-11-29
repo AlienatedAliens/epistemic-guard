@@ -58,7 +58,9 @@ from epistemic_guard.mcp_proxy import (
     _sanitize_tools_list_item,
     compute_mcp_tool_sha256,
     filter_mcp_result_object,
+    intent_call_payload,
     load_or_create_mcp_signer,
+    make_intent_args,
 )
 from epistemic_guard.schemas import ToolReceipt
 from epistemic_guard.tool_pins import load_tool_pins, save_tool_pins
@@ -301,7 +303,7 @@ class McpStreamableHttpProxy:
                         "status": "in_doubt",
                         "operation_key": operation_key,
                         "error_code": "operation_in_doubt",
-                        "tool": str(open_intent.receipt.args.get("intended_tool") or ""),
+                        "tool": intent_call_payload(open_intent.receipt)[0],
                         "error": (
                             f"operation_key={operation_key!r} was forwarded and no outcome was "
                             "recorded. Do not retry under a new key. Resolve it with "
@@ -639,7 +641,7 @@ class McpStreamableHttpProxy:
                 ok=False,
                 executed=False,
                 error_code=OPERATION_INTENT_CLEARED_CODE,
-                args={"intended_tool": tool_name},
+                args=make_intent_args(tool_name),
                 output=f"Operation_key={op_key!r} treated as not executed: {reason}.",
                 endpoint_id=self.upstream_url,
             ),
@@ -876,12 +878,7 @@ class McpStreamableHttpProxy:
                                 ok=False,
                                 executed=False,
                                 error_code=OPERATION_INTENT_CODE,
-                                args={
-                                    "intended_tool": tool_name,
-                                    "intended_args_json": json.dumps(
-                                        args_map, sort_keys=True, separators=(",", ":")
-                                    ),
-                                },
+                                args=make_intent_args(tool_name, args_map),
                                 output=(
                                     f"Intent recorded before forwarding tools/call "
                                     f"'{tool_name}' under operation_key={op_key!r}."

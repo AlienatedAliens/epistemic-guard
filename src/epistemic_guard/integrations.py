@@ -16,7 +16,7 @@ from typing import Any, Final, ParamSpec, Protocol, TypeVar, overload, runtime_c
 from epistemic_guard.exceptions import EpistemicGuardError
 from epistemic_guard.provenance import DomainSigner
 from epistemic_guard.result_status import classify_tool_result
-from epistemic_guard.schemas import SupervisionVerdict, ToolReceipt
+from epistemic_guard.schemas import SupervisionVerdict, ToolReceipt, supervision_receipts
 from epistemic_guard.store import MerkleReceiptLog
 from epistemic_guard.supervision import ReceiptSupervisor
 
@@ -791,7 +791,7 @@ def verify_chat_turn(
             if last_assistant:
                 break
 
-    active_receipts = (
+    active_receipts = supervision_receipts(
         list(receipts) if receipts is not None else extract_receipts_from_messages(messages)
     )
     return sup.verify_narration(
@@ -900,7 +900,7 @@ def verify_otel_spans(
     Datadog) and optionally stamp verdict attributes onto `target_span`.
     """
     sup = supervisor or ReceiptSupervisor(device=device, warn_on_missing=warn_on_missing)
-    receipts = extract_receipts_from_otel_spans(spans)
+    receipts = supervision_receipts(extract_receipts_from_otel_spans(spans))
     reply_txt = assistant_text or ""
     prompt_txt = user_prompt
     if not reply_txt or not prompt_txt:
