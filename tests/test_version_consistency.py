@@ -1,4 +1,4 @@
-"""Every hard-coded release version must agree (a pre-registered study pins one version)."""
+"""Every hard-coded release version must agree."""
 
 from __future__ import annotations
 

@@ -77,7 +77,7 @@ verdict = verify_otel_spans(spans=finished_spans, assistant_text=final_reply)
 ```
 
 ### Provenance-Gated Episodic Memory (`SQLiteProvenanceStore`)
-Prevents multi-session memory self-poisoning by rejecting unsigned or `ok=False` writes at the SQLite trigger boundary:
+Prevents multi-session memory self-poisoning by rejecting unsigned or `ok=False` writes in the gate (application code; the SQLite triggers only block updates and deletes):
 
 ```python
 from epistemic_guard import SignerFactory, SQLiteProvenanceStore
