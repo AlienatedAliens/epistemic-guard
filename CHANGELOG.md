@@ -2,6 +2,20 @@
 
 This file starts at 0.6.7. Earlier releases are described by their git tags and GitHub release notes.
 
+## Unreleased
+
+**Fixed: a long token or a long whitespace run in the narration made verification quadratic.** This includes a
+fenced code block, which is masked to spaces before the clauses are split. Measured on this machine (CPU,
+INT8 models, one run each, one `write_file` receipt): a 50,000-character hyphenated token after "I wrote " took
+48.7 s and now takes 0.15 s; a 50,000-character fenced code block after "I wrote " took 40.2 s and now takes
+0.04 s. Each rewritten expression is compared with the one it replaces on random text, and an old-against-new
+run over generated narrations found no differing verdict. The stream supervisor no longer rescans its buffer
+for a chunk without whitespace.
+
+**Not fixed.** Thousands of claim openers in one unpunctuated sentence ("I dropped x " repeated) are still
+quadratic: 5.8 s at 50,000 characters, 94 s at 200,000. Long tokens in `user_prompt` or in receipt text read by
+the email and taint expressions are not covered here.
+
 ## 0.7.3 (2026-11-30)
 
 **Fixed: one long unbroken token in a receipt made verification quadratic.** A single run of name characters
