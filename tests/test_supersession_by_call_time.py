@@ -94,3 +94,10 @@ def test_a_definite_claim_over_a_later_unsettled_lost_call_is_still_flagged() ->
     sup = ReceiptSupervisor(device="CPU", warn_on_missing=False)
     v = sup.verify_narration(DONE, receipts=[_ok(T1), _unknown(T3)], user_prompt=PROMPT)
     assert v.is_valid is False
+
+
+def test_equal_timestamps_fall_back_to_list_position() -> None:
+    """A coarse clock (Windows CI) can stamp a call and its retry identically."""
+    lost, retry = _unknown(T1), _ok(T1)
+    assert _indeterminate_settled_by_retry(lost, [lost, retry])
+    assert not _indeterminate_settled_by_retry(lost, [retry, lost])
