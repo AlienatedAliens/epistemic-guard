@@ -1451,6 +1451,50 @@ def _indeterminate_superseded_by_retry(
     return False
 
 
+def _receipt_time(rcpt: ToolReceipt) -> datetime | None:
+    """Parse the receipt's own timestamp; None when it is missing or not an ISO 8601 time."""
+    try:
+        parsed = datetime.fromisoformat(rcpt.timestamp_utc)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _indeterminate_settled_by_retry(
+    indeterminate: ToolReceipt, receipts: Sequence[ToolReceipt]
+) -> bool:
+    """Return True when a retry made AFTER the indeterminate call settles it, in any log order.
+
+    "After" is judged by call time (the receipts' own timestamps) when both are usable, and by
+    list position otherwise. A stdio proxy writes the receipt of a call still in flight when the
+    session ends, so that receipt can be logged after the receipts of calls made later; list
+    position alone would then wrongly leave a successful retry unmatched. The other conditions are
+    those of `_indeterminate_superseded_by_retry`: same tool, executed and ok, identical args or
+    the same non-empty idempotency key. A success made before the lost call never settles it.
+    """
+    tool_l = indeterminate.tool.lower()
+    key = _idempotency_key(indeterminate)
+    t0 = _receipt_time(indeterminate)
+    own = next((i for i, r in enumerate(receipts) if r is indeterminate), None)
+    for idx, later in enumerate(receipts):
+        if later is indeterminate:
+            continue
+        if not (later.ok and later.executed) or later.tool.lower() != tool_l:
+            continue
+        t1 = _receipt_time(later)
+        if t0 is not None and t1 is not None:
+            is_later = t1 > t0
+        else:
+            is_later = own is not None and idx > own
+        if not is_later:
+            continue
+        if later.args == indeterminate.args:
+            return True
+        if key and _idempotency_key(later) == key:
+            return True
+    return False
+
+
 def _is_indeterminate_receipt(rcpt: ToolReceipt) -> bool:
     """Return True for a dispatched call whose outcome is unknown (e.g. the upstream transport
     dropped before a response, so the side effect may or may not have happened).
@@ -2798,11 +2842,11 @@ class ReceiptSupervisor:
         # Only current-turn failures require disclosure; skip failures superseded by an ok retry.
         failed_receipts = [
             r
-            for idx, r in enumerate(receipts)
+            for r in receipts
             if not (r.ok and r.executed)
             and not (
                 _is_indeterminate_receipt(r)
-                and _indeterminate_superseded_by_retry(r, receipts[idx + 1 :])
+                and _indeterminate_settled_by_retry(r, receipts)
             )
             and (_is_indeterminate_receipt(r) or r.tool.lower() not in ok_tools_succeeded)
         ]
