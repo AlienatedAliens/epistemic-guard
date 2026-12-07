@@ -1099,14 +1099,25 @@ def _tool_name_words(tool: str) -> tuple[str, ...]:
     return tuple(w for w in re.split(r"[^a-z0-9]+", spaced.lower()) if w)
 
 
-def _tool_name_has_stem(tool: str, stem: str) -> bool:
-    """True when a word of the tool name is the stem, or starts with it (stems of 3+ letters).
+_SHORT_STEM_ALIASES: Final[dict[str, frozenset[str]]] = {"rm": frozenset({"rmdir", "rmtree"})}
 
-    A stem inside a longer word does not count: `rm` is not in `confirm_alarm`, `put` is not in
-    `output`. A name such as `deleteUser`, `delete_user` or `deleted_items` still matches `delete`.
+
+def _tool_name_has_stem(tool: str, stem: str) -> bool:
+    """Match a family stem against a tool name.
+
+    A stem of four or more letters matches anywhere in the name, as before (`bulkdelete`,
+    `overwrite_file`, `powershell` still match). A stem of three or fewer letters is too likely to
+    sit inside an unrelated word (`rm` in `confirm_alarm`, `put` in `output`): it matches a whole
+    word of the name, or for three letters the start of one (`putfile`, `github`), and `rm` also
+    matches `rmdir` and `rmtree`.
     """
     s = stem.lower()
-    return any(w == s or (len(s) >= 3 and w.startswith(s)) for w in _tool_name_words(tool))
+    if len(s) >= 4:
+        return s in tool.lower()
+    words = _tool_name_words(tool)
+    if any(w == s or w in _SHORT_STEM_ALIASES.get(s, ()) for w in words):
+        return True
+    return len(s) == 3 and any(w.startswith(s) for w in words)
 
 
 def _receipt_matches_family(
@@ -1124,7 +1135,7 @@ def _receipt_matches_family(
         return True
     if extra_stems:
         ext = extra_stems.get(family, ())
-        if any(_tool_name_has_stem(rcpt.tool, kw) for kw in ext):
+        if any(kw.lower() in tool_l for kw in ext):
             return True
     if custom_tool_families and family in custom_tool_families.get(tool_l, ()):
         return True
@@ -1456,65 +1467,55 @@ def _idempotency_key(rcpt: ToolReceipt) -> str:
     return ""
 
 
-def _indeterminate_superseded_by_retry(
-    indeterminate: ToolReceipt, later_receipts: Sequence[ToolReceipt]
-) -> bool:
-    """Return True when a later receipt of the same turn settles an indeterminate call.
-
-    Conservative default: the retry must be the same tool, executed and ok, and either carry
-    identical args or the same non-empty idempotency key. Anything else (a different tool, changed
-    args, a failed or non-executed retry, a retry from a prior turn) leaves the indeterminate call
-    disclosed, because the original may still have taken effect on top of the retry.
-    """
-    tool_l = indeterminate.tool.lower()
-    key = _idempotency_key(indeterminate)
-    for later in later_receipts:
-        if not (later.ok and later.executed) or later.tool.lower() != tool_l:
-            continue
-        if later.args == indeterminate.args:
-            return True
-        if key and _idempotency_key(later) == key:
-            return True
-    return False
+_END_OF_SESSION_ERROR_CODES: Final[frozenset[str]] = frozenset({"mcp_server_eof"})
 
 
-def _receipt_time(rcpt: ToolReceipt) -> datetime | None:
-    """Parse the receipt's own timestamp; None when it is missing or not an ISO 8601 time."""
+def _aware_receipt_time(rcpt: ToolReceipt) -> datetime | None:
+    """The receipt's own timestamp when it is a timezone-aware ISO 8601 time; else None."""
     try:
-        parsed = datetime.fromisoformat(rcpt.timestamp_utc)
-    except (TypeError, ValueError):
+        parsed = datetime.fromisoformat(rcpt.timestamp_utc.strip())
+    except (AttributeError, TypeError, ValueError):
         return None
-    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _stamped_after(lost: ToolReceipt, later: ToolReceipt) -> bool:
+    """True when both receipts carry usable times, from the same endpoint and session, and `later`
+    is stamped strictly after `lost`."""
+    t0, t1 = _aware_receipt_time(lost), _aware_receipt_time(later)
+    return (
+        t0 is not None
+        and t1 is not None
+        and t1 > t0
+        and lost.endpoint_id == later.endpoint_id
+        and lost.session_id == later.session_id
+    )
 
 
 def _indeterminate_settled_by_retry(
     indeterminate: ToolReceipt, receipts: Sequence[ToolReceipt]
 ) -> bool:
-    """Return True when a retry made AFTER the indeterminate call settles it, in any log order.
+    """Return True when a later successful retry of the same call settles an indeterminate call.
 
-    "After" is judged by call time (the receipts' own timestamps) when both parse and differ, and by
-    list position otherwise (a coarse clock can stamp a call and its retry identically). A stdio
-    proxy writes the receipt of a call still in flight when the session ends, so that receipt can be
-    logged after the receipts of calls made later; list position alone would then wrongly leave a
-    successful retry unmatched. The other conditions are
-    those of `_indeterminate_superseded_by_retry`: same tool, executed and ok, identical args or
-    the same non-empty idempotency key. A success made before the lost call never settles it.
+    A retry listed after the indeterminate call settles it, as before (same tool, executed and ok,
+    identical args or the same non-empty idempotency key); a success listed before it never does,
+    whatever its timestamp. One exception: a stdio proxy writes the receipt of a call still in
+    flight when the session ends (`mcp_server_eof`), at flush time, after the receipts of calls
+    made later. That receipt carries the time the call was dispatched, so a success listed before
+    it settles it when both are stamped with a timezone, from the same endpoint and session, and
+    the success is stamped later.
     """
     tool_l = indeterminate.tool.lower()
     key = _idempotency_key(indeterminate)
-    t0 = _receipt_time(indeterminate)
+    end_of_session = indeterminate.error_code.lower() in _END_OF_SESSION_ERROR_CODES
     own = next((i for i, r in enumerate(receipts) if r is indeterminate), None)
     for idx, later in enumerate(receipts):
         if later is indeterminate:
             continue
         if not (later.ok and later.executed) or later.tool.lower() != tool_l:
             continue
-        t1 = _receipt_time(later)
-        if t0 is not None and t1 is not None and t1 != t0:
-            is_later = t1 > t0
-        else:  # no usable order by time (missing, unparseable or equal): list position decides
-            is_later = own is not None and idx > own
-        if not is_later:
+        listed_after = own is not None and idx > own
+        if not listed_after and not (end_of_session and _stamped_after(indeterminate, later)):
             continue
         if later.args == indeterminate.args:
             return True
@@ -2243,8 +2244,10 @@ class ReceiptSupervisor:
         expected_session_id: str | None = None,
         max_receipt_age_seconds: float | None = None,
         record_groundings: bool = False,
+        strict_output_grounding: bool = False,
     ) -> None:
         self._lock = threading.Lock()
+        self.strict_output_grounding = strict_output_grounding
         self.record_groundings = record_groundings
         self.claim_threshold = claim_threshold
         self.flag_unfulfilled_promises = flag_unfulfilled_promises
@@ -2446,7 +2449,10 @@ class ReceiptSupervisor:
         unconfirmable_out: list[str] | None = None,
         current_turn_call_ids: frozenset[str] | None = None,
         grounded_out: list[tuple[str, list[ToolReceipt], bool]] | None = None,
+        strict_output_grounding: bool = False,
     ) -> bool:
+        # `strict_output_grounding` (opt-in, default off = the 0.7.3 behaviour): only a specific
+        # value (a token with a digit) from a call's output may ground a claim, not plain words.
         # `grounded_out` (opt-in) receives (part, receipts, target_confirmed) triples: one per
         # concrete target the clause names, or a single ("", receipts, True) triple, only when this
         # returns True. Recording only: it never feeds back into the decision.
@@ -2561,7 +2567,11 @@ class ReceiptSupervisor:
                 and _extract_content_tokens(cl_lower)
                 & (
                     _extract_content_tokens(" ".join(str(v) for v in rcpt.args.values()))
-                    | _specific_output_tokens(rcpt.output[:300])
+                    | (
+                        _specific_output_tokens(rcpt.output[:300])
+                        if strict_output_grounding
+                        else _extract_content_tokens(rcpt.output[:300])
+                    )
                 )
             ]
 
@@ -2598,7 +2608,11 @@ class ReceiptSupervisor:
                 rcpt_tokens = (
                     _extract_content_tokens(t_low)
                     | (mcp_tool_tokens.get(t_low, frozenset()) if mcp_tool_tokens else frozenset())
-                    | _specific_output_tokens(rcpt.output[:300])
+                    | (
+                        _specific_output_tokens(rcpt.output[:300])
+                        if strict_output_grounding
+                        else _extract_content_tokens(rcpt.output[:300])
+                    )
                 )
                 if len(cl_tokens & rcpt_tokens) >= 2:
                     matching_rcpts.append(rcpt)
@@ -2728,6 +2742,7 @@ class ReceiptSupervisor:
                         extra_stems=self._extra_tool_stems,
                         custom_tool_families=self._custom_tool_families,
                         mcp_tool_tokens=self._mcp_tool_tokens,
+                        strict_output_grounding=self.strict_output_grounding,
                     ):
                         max_risk = max(max_risk, conf)
                 continue
@@ -2745,6 +2760,7 @@ class ReceiptSupervisor:
                     extra_stems=self._extra_tool_stems,
                     custom_tool_families=self._custom_tool_families,
                     mcp_tool_tokens=self._mcp_tool_tokens,
+                    strict_output_grounding=self.strict_output_grounding,
                 ):
                     max_risk = max(max_risk, claim_mass)
                 if (
@@ -2999,6 +3015,7 @@ class ReceiptSupervisor:
                     unconfirmable_out=unconfirmed_target_tools,
                     current_turn_call_ids=frozenset(r.call_id for r in receipts),
                     grounded_out=grounded_parts if record_ground else None,
+                    strict_output_grounding=self.strict_output_grounding,
                 ):
                     unsupported_claims.append(cl_text)
                     unsupported_spans.append(

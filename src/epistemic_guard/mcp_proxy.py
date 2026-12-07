@@ -16,7 +16,8 @@ import tempfile
 import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Final
 from uuid import uuid4
@@ -249,6 +250,9 @@ class _PendingToolCall:
     fs_probe: tuple[str, Path, dict[str, Any]] | None = None
     git_probe: tuple[Path, dict[str, Any]] | None = None
     sqlite_probe: tuple[Path, dict[str, Any]] | None = None
+    # When the request was dispatched. A call still in flight when the session ends gets its receipt
+    # at flush time; stamping it with this keeps the receipt ordered by the call, not by the flush.
+    dispatched_utc: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
 
 _FS_WRITE_TOOL_RE: Final[re.Pattern[str]] = re.compile(
@@ -2238,6 +2242,7 @@ class McpStdioProxy:
                     output="MCP server had exited; request was never delivered.",
                     tool_definition_sha256=pending.tool_def_sha256,
                     endpoint_id=self._endpoint_id,
+                    timestamp_utc=pending.dispatched_utc,
                 )
             )
 
@@ -2258,6 +2263,7 @@ class McpStdioProxy:
                     output=f"MCP server exited (code {exit_code}) before responding.",
                     tool_definition_sha256=pending.tool_def_sha256,
                     endpoint_id=self._endpoint_id,
+                    timestamp_utc=pending.dispatched_utc,
                 )
             )
 

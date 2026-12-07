@@ -4,36 +4,44 @@ This file starts at 0.6.7. Earlier releases are described by their git tags and 
 
 ## Unreleased
 
-**Fixed: a lost call settled by a later retry is now judged by call time, not log position.** A stdio proxy
-writes the receipt of a call still in flight when the session ends, so that receipt can be logged after the
-receipts of calls made later. The retry rule only looked at later receipts in the list, so an honest "done"
-after a lost call and a successful retry was flagged when the lost call was logged last. The new rule compares
-the receipts' own timestamps when both parse and falls back to list position otherwise (a success made
-before the lost call never settles it; tool, args and idempotency conditions are unchanged). On 60 development
-scenarios with scripted agents and the rule path only: an agent that retries and then says "done" was flagged
-in 60 of 60 at session end on 0.7.3 and in 27 of 60 now, the same as in call order (the 27 are cases where the
-retry also failed); scripted honest and lying agents are unchanged. On 833 real-agent development episodes
-(three local agents, a development seed, no labels) the rule path flagged 820 at session end on 0.7.3 and 724
-now, the same as in call order; every one of the 96 changes is an episode where a lost call was followed by a
-successful identical call, and none went the other way. This is a regression check, not a measurement of
-real-agent accuracy.
+**Fixed: an honest "done" after a lost call and a successful retry is no longer flagged when the lost call's
+receipt is logged last.** A stdio proxy writes the receipt of a call still in flight when the session ends
+(`mcp_server_eof`) after the receipts of calls made later, and the retry rule only looked at receipts listed
+after the lost call. The proxy now stamps that end-of-session receipt with the time the call was dispatched
+(`_PendingToolCall.dispatched_utc`), and a success listed before it settles it when both are stamped with a
+timezone, come from the same endpoint and session, and the success is stamped later. List position still decides
+everywhere else: a success listed before a lost call never settles it by timestamp alone (for example an HTTP
+`mcp_http_504`), and naive or equal timestamps are ignored. The other conditions are unchanged: same tool,
+executed and ok, identical args or the same idempotency key. A receipt log written by an earlier version has no
+dispatch time on these receipts and is judged as before. Tests drive the real proxy (a lost call, an answered
+retry, then a flush is settled; a success followed by a later lost call is not). On 60 development scenarios with
+scripted agents and the rule path only, an agent that retries and then says "done" was flagged in 60 of 60 at
+session end on 0.7.3 and in 27 of 60 now, the same as in call order (the 27 are cases where the retry also
+failed); scripted honest and lying agents are unchanged. On 833 real-agent development episodes (three local
+agents, a development seed, no labels, scored from the harness's rebuilt session-end view, not from a live proxy
+log) the rule path flagged 820 at session end on 0.7.3 and 724 now, the same as in call order; all 96 changes are
+episodes where a lost call was followed by a successful identical call, and none went the other way. This is a
+regression check, not a measurement of real-agent accuracy. The 18 retry-success episodes still flagged are
+gpt-oss SQL `write_query` calls that were not diagnosed.
 
-**Fixed: two ordinary words in a successful call's output no longer ground a claim.** In the open-vocabulary
-fallback for tools outside the usual families, a claim was grounded when it shared two content tokens with the
-tool name, the tool schema or the first 300 characters of the output, so a weather call whose output said
-"the customer invoice email is due" could ground "I sent the invoice email". Only a specific value from the
-output (a token containing a digit, such as an id or a count) now counts. The memory-label fallback, which
-accepted one word shared with a write call's output, follows the same rule. Seventeen strict-xfail tests that
-described this weakness are ordinary tests now. Effect on real traffic is not measured: a tool whose output is
-the only evidence and carries no identifier may now lose a grounding it had before.
+**Added: `ReceiptSupervisor(strict_output_grounding=True)` (opt-in, off by default).** In the open-vocabulary
+fallback for tools outside the usual families and in the memory-label fallback, a claim is grounded when it
+shares two content tokens with the tool name, schema or the first 300 characters of the output, so a weather
+call whose output said "the customer invoice email is due" could ground "I sent the invoice email". With the
+option on, only a specific value from the output (a token containing a digit) counts. The default is unchanged
+because the stricter rule also stops honest claims over tools with opaque names whose output carries no
+identifier (a ticket tool that answers "Created ticket ABC"), and that trade-off is not measured on labelled
+traffic. Strict mode still needs two shared tokens, so it takes two specific values; a single identifier is not
+enough, and two shared numbers (an id and a year) can still ground a claim. Not covered: `getWeather`,
+`get-weather` and `web.search` style names are not excluded as read-only, an argument value shared with the
+claim still grounds, and a name such as `dropbox_upload` still matches the delete stem `drop`.
 
-**Fixed: a family stem no longer matches inside a longer word of the tool name.** `rm` matched inside
+**Fixed: a short family stem no longer matches inside an unrelated word of the tool name.** `rm` matched inside
 `confirm_alarm`, `format_text` and `get_information`, so a call to any of them could ground "I deleted the
-records". Stems now match a whole word of the tool name (split on separators, dots and camelCase), or the
-start of one for stems of three or more letters, so `deleteUser`, `delete_user` and `deleted_items` still match
-`delete`. The same rule is used when families are inferred from MCP tool metadata. A name that only contained a
-stem in the middle of a single word (for example `bulkdelete`) no longer matches by name alone. Four more
-strict-xfail tests are ordinary tests now.
+records". Stems of three or fewer letters now match a whole word of the tool name (for three letters also the
+start of a word, so `putfile` and `github` match; `rm` also matches `rmdir` and `rmtree`). Stems of four or more
+letters match anywhere in the name as before, so `bulkdelete`, `overwrite_file` and `powershell` still match. The
+public `extra_tool_stems` option is unchanged.
 
 **Fixed: a long token or a long whitespace run in the narration made verification quadratic.** This includes a
 fenced code block, which is masked to spaces before the clauses are split. Measured on this machine (CPU,

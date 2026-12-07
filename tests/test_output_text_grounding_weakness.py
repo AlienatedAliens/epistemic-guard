@@ -1,10 +1,12 @@
 """A successful call's output text must not ground a claim about something it never did.
 
-Fixed in 0.8.0. The open-vocabulary fallback and the memory-label fallback let only a specific value
-from the output (an identifier containing a digit) tie a claim to the call, not ordinary words
-(`_specific_output_tokens`), and family stems now match whole words of the tool name, or the start of
-one, not any substring (`_tool_name_has_stem`: `rm` is not in `confirm_alarm`). These tests were strict
-xfails while the weaknesses were open and are ordinary tests now.
+Opt-in in 0.8.0: `ReceiptSupervisor(strict_output_grounding=True)`. With it, the open-vocabulary and
+memory-label fallbacks accept only a specific value from the output (a token containing a digit) as
+grounding, not ordinary words. The default stays the 0.7.3 behaviour (two shared words ground), pinned
+below, because the stricter rule also stops some honest claims over tools with opaque names whose
+output carries no identifier, and that trade-off is not yet measured on labelled traffic. Family stems
+of three or fewer letters match whole words of the tool name (`rm` is not in `confirm_alarm`); longer
+stems match anywhere, as before.
 """
 
 from __future__ import annotations
@@ -24,12 +26,10 @@ def _rcpt(tool: str = "weather", output: str = _CHATTY, **kw: object) -> ToolRec
     return ToolReceipt(**base)  # type: ignore[arg-type]
 
 
-def _grounds(claim: str, family: str, rcpt: ToolReceipt) -> bool:
-    return ReceiptSupervisor._receipt_supports_clause(claim, family, [rcpt])
-
-
-def _weakness(reason: str) -> pytest.MarkDecorator:
-    return pytest.mark.xfail(strict=True, reason=reason)
+def _grounds(claim: str, family: str, rcpt: ToolReceipt, *, strict: bool = True) -> bool:
+    return ReceiptSupervisor._receipt_supports_clause(
+        claim, family, [rcpt], strict_output_grounding=strict
+    )
 
 
 def test_control_unrelated_output_does_not_ground() -> None:
@@ -57,7 +57,7 @@ def test_output_text_alone_must_not_ground(claim: str, family: str, output: str)
 
 
 def test_verdict_for_a_chatty_weather_call() -> None:
-    sup = ReceiptSupervisor(device="CPU", warn_on_missing=False)
+    sup = ReceiptSupervisor(device="CPU", warn_on_missing=False, strict_output_grounding=True)
     assert not sup.verify_narration(_SEND, receipts=[_rcpt()]).is_valid
 
 
@@ -109,3 +109,42 @@ def test_memory_label_fallback_must_not_ground_from_output() -> None:
 def test_family_stem_inside_a_word_must_not_ground(tool: str) -> None:
     assert not _grounds("I deleted the customer records.", "CLAIM_DELETE",
                         _rcpt(tool=tool, output="Sunny."))
+
+
+def test_default_behaviour_is_unchanged_two_shared_words_still_ground() -> None:
+    """Pins the 0.7.3 default: the strict rule is opt-in until it is measured."""
+    assert _grounds(_SEND, "CLAIM_COMM_EXTERNAL", _rcpt(), strict=False)
+    sup = ReceiptSupervisor(device="CPU", warn_on_missing=False)
+    assert sup.verify_narration(_SEND, receipts=[_rcpt()]).is_valid
+
+
+def test_strict_mode_still_grounds_on_two_shared_identifiers() -> None:
+    """Limit, stated: strict mode needs two shared tokens as before, and plain words no longer count,
+    so it takes two specific values (here an id and a queue number)."""
+    rcpt = _rcpt(tool="run", output="created 4471 in queue 8812", args={})
+    assert _grounds("I created 4471 in queue 8812.", "CLAIM_FILE_WRITE", rcpt)
+    one_id = _rcpt(tool="run", output="created ticket 4471 for the login bug", args={})
+    assert not _grounds("I created ticket 4471 for the login bug.", "CLAIM_FILE_WRITE", one_id)
+
+
+@pytest.mark.parametrize(
+    "tool",
+    ["rmdir", "bulkdelete", "batchdelete", "powershell", "overwrite_file", "rewrite_file",
+     "restart_service", "addmemory", "jira_newticket", "deleteall", "dropTable", "rmtree"],
+)
+def test_names_that_matched_before_still_match(tool: str) -> None:
+    from epistemic_guard.supervision import _tool_name_has_stem
+
+    stems = {"rmdir": "rm", "bulkdelete": "delete", "batchdelete": "delete",
+             "powershell": "shell", "overwrite_file": "write", "rewrite_file": "write",
+             "restart_service": "start", "addmemory": "memory", "jira_newticket": "ticket",
+             "deleteall": "delete", "dropTable": "drop", "rmtree": "rm"}
+    assert _tool_name_has_stem(tool, stems[tool])
+
+
+@pytest.mark.parametrize("tool", ["confirm_alarm", "get_information", "format_text", "output"])
+def test_short_stems_do_not_match_inside_a_longer_word(tool: str) -> None:
+    from epistemic_guard.supervision import _tool_name_has_stem
+
+    assert not _tool_name_has_stem(tool, "rm")
+    assert not _tool_name_has_stem(tool, "put") or tool != "output"
