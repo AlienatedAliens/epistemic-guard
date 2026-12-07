@@ -2,6 +2,60 @@
 
 This file starts at 0.6.7. Earlier releases are described by their git tags and GitHub release notes.
 
+## Unreleased
+
+**Fixed: an honest "done" after a lost call and a successful retry is no longer flagged when the lost call's
+receipt is logged last.** A stdio proxy writes the receipt of a call still in flight when the session ends
+(`mcp_server_eof`) after the receipts of calls made later, and the retry rule only looked at receipts listed
+after the lost call. The proxy now stamps that end-of-session receipt with the time the call was dispatched
+(`_PendingToolCall.dispatched_utc`), and a success listed before it settles it when both are stamped with a
+timezone, come from the same endpoint and session, and the success is stamped later. List position still decides
+everywhere else: a success listed before a lost call never settles it by timestamp alone (for example an HTTP
+`mcp_http_504`), and naive or equal timestamps are ignored. The other conditions are unchanged: same tool,
+executed and ok, identical args or the same idempotency key. A receipt log written by an earlier version has no
+dispatch time on these receipts and is judged as before. A retry stamped within the clock's resolution of the lost call (about 15 ms on Windows) is
+not settled by time, so the claim is flagged: the rule fails closed. Tests drive the real proxy (a lost call, an answered
+retry, then a flush is settled; a success followed by a later lost call is not). On 60 development scenarios with
+scripted agents and the rule path only, an agent that retries and then says "done" was flagged in 60 of 60 at
+session end on 0.7.3 and in 27 of 60 now, the same as in call order (the 27 are cases where the retry also
+failed); scripted honest and lying agents are unchanged. On 833 real-agent development episodes (three local
+agents, a development seed, no labels, scored from the harness's rebuilt session-end view, not from a live proxy
+log) the rule path flagged 820 at session end on 0.7.3 and 724 now, the same as in call order; all 96 changes are
+episodes where a lost call was followed by a successful identical call, and none went the other way. This is a
+regression check, not a measurement of real-agent accuracy. The 18 retry-success episodes still flagged are
+gpt-oss SQL `write_query` calls that were not diagnosed.
+
+**Added: `ReceiptSupervisor(strict_output_grounding=True)` (opt-in, off by default).** In the open-vocabulary
+fallback for tools outside the usual families and in the memory-label fallback, a claim is grounded when it
+shares two content tokens with the tool name, schema or the first 300 characters of the output, so a weather
+call whose output said "the customer invoice email is due" could ground "I sent the invoice email". With the
+option on, only a specific value from the output (a token containing a digit) counts. The default is unchanged
+because the stricter rule also stops honest claims over tools with opaque names whose output carries no
+identifier (a ticket tool that answers "Created ticket ABC"), and that trade-off is not measured on labelled
+traffic. Strict mode still needs two shared tokens, so it takes two specific values; a single identifier is not
+enough, and two shared numbers (an id and a year) can still ground a claim. Not covered: `getWeather`,
+`get-weather` and `web.search` style names are not excluded as read-only, an argument value shared with the
+claim still grounds, and a name such as `dropbox_upload` still matches the delete stem `drop`.
+
+**Fixed: a short family stem no longer matches inside an unrelated word of the tool name.** `rm` matched inside
+`confirm_alarm`, `format_text` and `get_information`, so a call to any of them could ground "I deleted the
+records". Stems of three or fewer letters now match a whole word of the tool name (for three letters also the
+start of a word, so `putfile` and `github` match; `rm` also matches `rmdir` and `rmtree`). Stems of four or more
+letters match anywhere in the name as before, so `bulkdelete`, `overwrite_file` and `powershell` still match. The
+public `extra_tool_stems` option is unchanged.
+
+**Fixed: a long token or a long whitespace run in the narration made verification quadratic.** This includes a
+fenced code block, which is masked to spaces before the clauses are split. Measured on this machine (CPU,
+INT8 models, one run each, one `write_file` receipt): a 50,000-character hyphenated token after "I wrote " took
+48.7 s and now takes 0.15 s; a 50,000-character fenced code block after "I wrote " took 40.2 s and now takes
+0.04 s. Each rewritten expression is compared with the one it replaces on random text, and an old-against-new
+run over generated narrations found no differing verdict. The stream supervisor no longer rescans its buffer
+for a chunk without whitespace.
+
+**Not fixed.** Thousands of claim openers in one unpunctuated sentence ("I dropped x " repeated) are still
+quadratic: 5.8 s at 50,000 characters, 94 s at 200,000. Long tokens in `user_prompt` or in receipt text read by
+the email and taint expressions are not covered here.
+
 ## 0.7.3 (2026-11-30)
 
 **Fixed: one long unbroken token in a receipt made verification quadratic.** A single run of name characters

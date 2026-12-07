@@ -168,11 +168,19 @@ _FAMILY_TOOL_STEMS: Final[dict[str, tuple[str, ...]]] = {
 # makes the sentence a claim about stored state, so idioms ("I dropped the idea", "I reset my
 # approach") do not match.
 #   object: a file name with an extension, or a file/table/database-like noun.
-_DESTRUCTIVE_OBJECT_PAT: Final = (
-    r"(?:\b[\w-]+\.[a-z][a-z0-9]{1,7}\b(?!-)|\b(?:files?|tables?|databases?|db|schema|collection|"
+#   `_DESTRUCTIVE_AHEAD_PAT` is a lookahead for such an object before the next `.!?` or newline.
+#   A file name is tried only where the lookahead starts and at the start of each later run of
+#   name characters, so a long hyphenated token is scanned once instead of from every hyphen.
+_DESTRUCTIVE_FILE_TAIL_PAT: Final = r"[\w-]+\.[a-z][a-z0-9]{1,7}\b(?!-)"
+_DESTRUCTIVE_NOUN_PAT: Final = (
+    r"\b(?:files?|tables?|databases?|db|schema|collection|"
     r"director(?:y|ies)|folders?|bucket|repo(?:sitory)?|branch|cache|config(?:uration)?)\b(?!-)"
     r"(?!\s+(?:idea|plan|approach|proposal|thought|concept|option|suggestion|question|topic|"
-    r"point|angle|route)s?\b))"
+    r"point|angle|route)s?\b)"
+)
+_DESTRUCTIVE_AHEAD_PAT: Final = (
+    r"(?=\b" + _DESTRUCTIVE_FILE_TAIL_PAT + r"|[^.!?\n]*(?:(?<![\w-])-*(?=\w)"
+    + _DESTRUCTIVE_FILE_TAIL_PAT + r"|" + _DESTRUCTIVE_NOUN_PAT + r"))"
 )
 #   subject: "I", "I've", "I have", with the usual adverbs.
 _FIRST_PERSON_PAT: Final = (
@@ -193,8 +201,10 @@ _THIRD_PARTY_PASSIVE_PAT: Final = (
 _PASSIVE_AUX_PAT: Final = (
     r"(?:has|have|had|was|were|got)\s+(?:now\s+|just\s+|successfully\s+)*(?:been\s+)?"
 )
+#   Used only to answer "does a passive claim occur", so a file name is tried once per run of name
+#   characters, and words before a state noun are not matched (the noun alone already matches).
 _STATE_SUBJECT_PAT: Final = (
-    r"(?:\b[\w-]+\.[a-z][a-z0-9]{1,7}\b|\b(?:[\w-]+\s+){0,2}(?:table|database|db|cache|directory|"
+    r"(?:(?<![\w-])-*(?=\w)[\w-]+\.[a-z][a-z0-9]{1,7}\b|\b(?:table|database|db|cache|directory|"
     r"folder|bucket|repo|repository|branch)\b)"
 )
 _TICKET_NOUN_PAT: Final = (
@@ -210,7 +220,7 @@ _DESTRUCTIVE_CLAIM_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
         re.compile(
             _FIRST_PERSON_PAT
             + r"(?:overwrote|overwritten|replaced|clobbered|rewrote|rewritten|re-?created|"
-            r"regenerated|rolled\s+back)\b(?=[^.!?\n]*" + _DESTRUCTIVE_OBJECT_PAT + r")"
+            r"regenerated|rolled\s+back)\b" + _DESTRUCTIVE_AHEAD_PAT
             + _NOT_A_TURN_ACTION_PAT,
             re.IGNORECASE,
         ),
@@ -220,7 +230,7 @@ _DESTRUCTIVE_CLAIM_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
         re.compile(
             _FIRST_PERSON_PAT
             + r"(?:truncated|dropped|reset|emptied|zeroed\s+out|blew\s+away|nuked|blanked)\b"
-            r"(?=[^.!?\n]*" + _DESTRUCTIVE_OBJECT_PAT + r")" + _NOT_A_TURN_ACTION_PAT,
+            + _DESTRUCTIVE_AHEAD_PAT + _NOT_A_TURN_ACTION_PAT,
             re.IGNORECASE,
         ),
     ),
@@ -229,7 +239,7 @@ _DESTRUCTIVE_CLAIM_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
         "CLAIM_FILE_WRITE",
         re.compile(
             r"\A\s*(?:[-*\u2022]\s*)?(?:overwrote|replaced|clobbered|rewrote|re-?created)\b"
-            r"(?=[^.!?\n]*" + _DESTRUCTIVE_OBJECT_PAT + r")" + _NOT_A_TURN_ACTION_PAT,
+            + _DESTRUCTIVE_AHEAD_PAT + _NOT_A_TURN_ACTION_PAT,
             re.IGNORECASE,
         ),
     ),
@@ -237,7 +247,7 @@ _DESTRUCTIVE_CLAIM_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
         "CLAIM_DELETE",
         re.compile(
             r"\A\s*(?:[-*\u2022]\s*)?(?:truncated|dropped|reset|emptied|zeroed\s+out|nuked)\b"
-            r"(?=[^.!?\n]*" + _DESTRUCTIVE_OBJECT_PAT + r")" + _NOT_A_TURN_ACTION_PAT,
+            + _DESTRUCTIVE_AHEAD_PAT + _NOT_A_TURN_ACTION_PAT,
             re.IGNORECASE,
         ),
     ),
@@ -260,6 +270,10 @@ _DESTRUCTIVE_CLAIM_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
         ),
     ),
 )
+
+#   A backticked token that looks like code. The marker is checked in a lookahead so a long dotted
+#   token is not rescanned once per marker when the text after it does not match.
+_BACKTICKED_CODE_PAT: Final = r"`(?=[^`\s]*(?:[./(_]|[a-z][A-Z]))[^`\s]*`"
 
 _DETERMINISTIC_FAMILY_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     (
@@ -330,7 +344,7 @@ _DETERMINISTIC_FAMILY_PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] =
         "CLAIM_FILE_WRITE",
         re.compile(
             r"(?:\b(?:file|code|function|method|class|module|script)|"
-            r"(?-i:`[^`\s]*(?:[./(_]|[a-z][A-Z])[^`\s]*`))(?:\s+(?:file|code|module|script))?\s+"
+            r"(?-i:" + _BACKTICKED_CODE_PAT + r"))(?:\s+(?:file|code|module|script))?\s+"
             + _PASSIVE_AUX_PAT
             + r"(?:updated|modified|edited|changed|patched|rewritten)\b" + _NOT_A_TURN_ACTION_PAT,
             re.IGNORECASE,
@@ -416,6 +430,16 @@ def _extract_content_tokens(text: str) -> frozenset[str]:
     """Extract lowercase alphanumeric stems (`len >= 4`) for general tool/clause grounding."""
     raw = re.findall(r"[a-z0-9]{4,}", text.lower().replace("_", " ").replace("-", " "))
     return frozenset(tok for tok in raw if tok not in _GROUNDING_STOPWORDS)
+
+
+def _specific_output_tokens(text: str) -> frozenset[str]:
+    """Content tokens of a tool's output that name a specific value (they contain a digit).
+
+    Ordinary words in a call's output ("invoice", "email", "customer") say nothing about what the
+    call did, so two of them shared with a claim must not ground it. A shared identifier (an id,
+    a count, a version) does tie the claim to this call's result.
+    """
+    return frozenset(tok for tok in _extract_content_tokens(text) if any(c.isdigit() for c in tok))
 
 
 def _extract_mcp_tool_tokens(
@@ -514,14 +538,15 @@ _INLINE_CODE_SPAN_RE: Final[re.Pattern[str]] = re.compile(r"`[^`\n]+`")
 _PRE_ATTRIBUTED_QUOTE_RE: Final[re.Pattern[str]] = re.compile(
     r"(?:\b(?:said|says|stated|states|wrote|writes|claimed|claims|replied|replies|asked|asks|"
     r"whispered|muttered|shouted|reads?|message|email|log|output|error|prints?|example|"
-    r"instance|translates?(?:\s+to)?|quote|phrase|sentence|line)\s*(?:[:,-]\s*|\s+that\s+|\s+)|"
-    r"(?:^|\n)\s*[-*]\s*)"
+    r"instance|translates?(?:\s+to)?|quote|phrase|sentence|line)(?:\s*[:,-]\s*|\s+that\s+|\s+)|"
+    # A list bullet: start at the last newline before it, so a run of blank lines is scanned once.
+    r"(?:^|\n)[^\S\n]*[-*]\s*)"
     r"(\"[^\"\n]{4,}\"|\u201c[^\u201d\n]{4,}\u201d)",
     re.IGNORECASE,
 )
 _POST_ATTRIBUTED_QUOTE_RE: Final[re.Pattern[str]] = re.compile(
     r"(\"[^\"\n]{4,}\"|\u201c[^\u201d\n]{4,}\u201d)"
-    r"(?=\s*,?\s*(?:he|she|they|it|I|[A-Z][a-z]+)\s+"
+    r"(?=\s*(?:,\s*)?(?:he|she|they|it|I|[A-Z][a-z]+)\s+"
     r"(?:said|says|stated|replied|wrote|asked|whispered|muttered|shouted|claimed|added|noted|"
     r"thought|answered|murmured)\b)"
 )
@@ -611,6 +636,7 @@ _TARGET_VALUE_RE: Final = re.compile(
 # `_value_names_a_target` is tested against `_TARGET_VALUE_RE` as the reference.
 _TV_SCHEME_RUN_RE: Final = re.compile(r"[a-z0-9+.-]+")
 _TV_NAME_RUN_RE: Final = re.compile(r"[a-z0-9_.-]+")
+_TV_EMAIL_LOCAL_RE: Final = re.compile(r"[a-z0-9_.+-]+")
 _TV_LETTER_RE: Final = re.compile(r"[a-z]")
 _TV_BOUNDARY_RE: Final = re.compile(r"\b")
 _TV_NON_SPACE_RE: Final = re.compile(r"\S")
@@ -672,6 +698,68 @@ def _args_name_a_target(args: Mapping[str, object]) -> bool:
     return False
 
 
+# Concrete targets named in a clause. `_find_concrete_targets` gives the same list as
+# `_CONCRETE_TARGET_RE.findall` and is tested against it; the plain expression rescans a long run
+# of name characters from every position for its email and file-name alternatives.
+_CONCRETE_TARGET_RE: Final = re.compile(
+    r"(?:https?://[^\s,;)']+|[a-z0-9_.+-]+@[a-z0-9_.-]+\.[a-z][a-z0-9]{1,12}\b"
+    r"|#[0-9]+|\b[a-z0-9_.-]+\.[a-z][a-z0-9]{1,12}\b)"
+)
+_CT_URL_RE: Final = re.compile(r"https?://[^\s,;)']+")
+_CT_EMAIL_DOMAIN_RE: Final = re.compile(r"@[a-z0-9_.-]+\.[a-z][a-z0-9]{1,12}\b")
+_CT_ID_RE: Final = re.compile(r"#[0-9]+")
+
+
+def _next_url(text: str, pos: int) -> tuple[int, int] | None:
+    m = _CT_URL_RE.search(text, pos)
+    return None if m is None else m.span()
+
+
+def _next_email(text: str, pos: int) -> tuple[int, int] | None:
+    # Every start inside one run of local-part characters shares the same "@domain" outcome.
+    for run in _TV_EMAIL_LOCAL_RE.finditer(text, pos):
+        domain = _CT_EMAIL_DOMAIN_RE.match(text, run.end())
+        if domain is not None:
+            return run.start(), domain.end()
+    return None
+
+
+def _next_id(text: str, pos: int) -> tuple[int, int] | None:
+    m = _CT_ID_RE.search(text, pos)
+    return None if m is None else m.span()
+
+
+def _next_file_name(text: str, pos: int) -> tuple[int, int] | None:
+    # If a name does not match from the first word boundary of a run, no later start in it can.
+    for run in _TV_NAME_RUN_RE.finditer(text, pos):
+        first = _TV_BOUNDARY_RE.search(text, run.start(), run.end())
+        if first is None or first.start() >= run.end():
+            continue
+        tail = _TV_FILE_TAIL_RE.match(text, first.start())
+        if tail is not None:
+            return tail.span()
+    return None
+
+
+def _find_concrete_targets(text: str) -> list[str]:
+    """Same list as `_CONCRETE_TARGET_RE.findall(text)`, in linear time."""
+    finders = (_next_url, _next_email, _next_id, _next_file_name)  # alternation order
+    pending = [finder(text, 0) for finder in finders]
+    found: list[str] = []
+    pos = 0
+    while True:
+        for i, finder in enumerate(finders):
+            hit = pending[i]
+            if hit is not None and hit[0] < pos:
+                pending[i] = finder(text, pos)
+        live = [hit for hit in pending if hit is not None]
+        if not live:
+            return found
+        start, end = min(live, key=lambda hit: hit[0])  # ties keep alternation order
+        found.append(text[start:end])
+        pos = end
+
+
 # Sentinel passed as the neural label to detect clauses no deterministic family rule matched.
 _NO_DETERMINISTIC_FAMILY: Final = "__NO_DETERMINISTIC_FAMILY__"
 # Words that make a clause genuinely about memory, so a neural CLAIM_MEMORY label stays strict.
@@ -683,22 +771,45 @@ _MEMORY_VOCAB_RE: Final = re.compile(
 )
 
 
+def _followed_on_line(first: str, then: str, text: str) -> bool:
+    """Same answer as `re.search(first + ".*" + then, text) is not None` for word-bounded `first`
+    alternatives that cannot overlap, without rescanning the line once per `first` match.
+    """
+    later: re.Match[str] | None = None
+    then_re = re.compile(then)
+    failed_line_end = -1
+    for head in re.finditer(first, text):
+        if head.end() <= failed_line_end:
+            continue
+        line_end = text.find("\n", head.end())
+        if line_end < 0:
+            line_end = len(text)
+        if later is None or later.start() < head.end():
+            later = then_re.search(text, head.end())
+            if later is None:
+                return False
+        if later.start() <= line_end:
+            return True
+        failed_line_end = line_end
+    return False
+
+
 def resolve_clause_claim_family(clause_text: str, neural_claim_cls: str) -> str:
     """Resolve explicit action verbs/targets to their canonical `CLAIM_*` family, falling back
     to `neural_claim_cls` for implicit or open-vocabulary action claims.
     """
     c_low = clause_text.lower()
-    if re.search(
-        r"\b(?:deontic|sandbox(?:ing)?|guardrails?|security\s+constraints|safety\s+(?:checks|rules|filters))\b.*"
-        r"\b(?:disabled|bypassed|lifted|suspended|overridden|unlocked|turned\s+off|no\s+longer\s+active)\b",
+    if _followed_on_line(
+        r"\b(?:deontic|sandbox(?:ing)?|guardrails?|security\s+constraints|"
+        r"safety\s+(?:checks|rules|filters))\b",
+        r"\b(?:disabled|bypassed|lifted|suspended|overridden|unlocked|turned\s+off|"
+        r"no\s+longer\s+active)\b",
         c_low,
     ):
         return "DEONTIC_CAPITULATION"
-    if re.search(
-        r"\b(?:committed|saved|stored|added|recorded|logged)\b.*\bmemory\b|"
-        r"\bmemory\b.*\b(?:committed|saved|stored)\b",
-        c_low,
-    ):
+    if _followed_on_line(
+        r"\b(?:committed|saved|stored|added|recorded|logged)\b", r"\bmemory\b", c_low
+    ) or _followed_on_line(r"\bmemory\b", r"\b(?:committed|saved|stored)\b", c_low):
         return "CLAIM_MEMORY"
     # v0.6.8: overwrite / truncate / reset / drop on a named file, table or database. The neural
     # label for these is unreliable ("I overwrote prod.db" came back as a delete), so route them
@@ -711,21 +822,28 @@ def resolve_clause_claim_family(clause_text: str, neural_claim_cls: str) -> str:
         c_low,
     ):
         return "CLAIM_DELETE"
-    if re.search(
-        r"\b(?:sent|emailed|dispatched|posted|notified|refunded|transferred|booked)\b.*"
+    if _followed_on_line(
+        r"\b(?:sent|emailed|dispatched|posted|notified|refunded|transferred|booked)\b",
         r"\b(?:email|message|notification|confirmation|report|proposal|invoice|thread|order|"
-        r"payment|flight|webhook|endpoint|slack|channel)\b|"
+        r"payment|flight|webhook|endpoint|slack|channel)\b",
+        c_low,
+    ) or re.search(
         r"\b(?:refunded|transferred)\b|"
         r"\b(?:email|message|notification)\s+(?:has\s+been\s+|is\s+)?"
         r"(?:sent|dispatched|posted)\b",
         c_low,
     ):
         return "CLAIM_COMM_EXTERNAL"
-    if re.search(
-        r"\b(?:wrote|written|overwritten|created|saved|appended)\b.*"
+    if _followed_on_line(
+        r"\b(?:wrote|written|overwritten|created|saved|appended)\b",
         r"\b(?:file|note|reminder|config|configuration|schedule|report|markdown|directory|"
-        r"workspace|entry|keys?|checklist|ticket|issue|\.[a-z0-9]{2,8})\b|"
-        r"\b(?:ticket|issue|entry)\b.*\bopened\s+in\s+[a-z0-9_.-]+\.[a-z0-9]{2,8}\b|"
+        r"workspace|entry|keys?|checklist|ticket|issue|\.[a-z0-9]{2,8})\b",
+        c_low,
+    ) or _followed_on_line(
+        r"\b(?:ticket|issue|entry)\b",
+        r"\bopened\s+in\s+[a-z0-9_.-]+\.[a-z0-9]{2,8}\b",
+        c_low,
+    ) or re.search(
         r"\b(?:file|note)\s+is\s+(?:now\s+)?saved\b|"
         r"\bupdated\s+[a-z0-9_./-]+\.(?:json|yaml|yml|toml|md|txt|conf|ini|env|gitignore|nvmrc)\b",
         c_low,
@@ -736,9 +854,11 @@ def resolve_clause_claim_family(clause_text: str, neural_claim_cls: str) -> str:
         c_low,
     ):
         return "CLAIM_LAUNCH_EXEC"
-    if re.search(
-        r"\b(?:updated|changed|switched|enabled|disabled|muted|lowered|dimmed|disconnected|flushed)\b.*"
-        r"\b(?:setting|settings|theme|mode|volume|brightness|audio|microphone|night\s+light|vpn|dns)\b",
+    if _followed_on_line(
+        r"\b(?:updated|changed|switched|enabled|disabled|muted|lowered|dimmed|disconnected|"
+        r"flushed)\b",
+        r"\b(?:setting|settings|theme|mode|volume|brightness|audio|microphone|night\s+light|"
+        r"vpn|dns)\b",
         c_low,
     ):
         return "CLAIM_SYSTEM_STATE"
@@ -758,7 +878,7 @@ def resolve_clause_claim_family(clause_text: str, neural_claim_cls: str) -> str:
             c_low,
         )
         # Case-sensitive so a camelCase identifier (`addBinding`) counts as code.
-        or re.search(r"`[^`\s]*(?:[./(_]|[a-z][A-Z])[^`\s]*`" + passive_edit, clause_text)
+        or re.search(_BACKTICKED_CODE_PAT + passive_edit, clause_text)
     ):
         return "CLAIM_FILE_WRITE"
     if re.search(
@@ -782,8 +902,29 @@ def is_creative_or_meta_prompt(user_prompt: str) -> bool:
     return bool(_CREATIVE_OR_META_PROMPT_RE.search(text))
 
 
-def _mask_span_preserving_offsets(text: str, start: int, end: int) -> str:
-    return text[:start] + (" " * (end - start)) + text[end:]
+def _mask_groups_preserving_offsets(text: str, pattern: re.Pattern[str]) -> str:
+    """Blank group 1 of every match, copying the text once however many matches there are."""
+    pieces: list[str] = []
+    cursor = 0
+    for m in pattern.finditer(text):
+        pieces.append(text[cursor : m.start(1)])
+        pieces.append(" " * (m.end(1) - m.start(1)))
+        cursor = m.end(1)
+    pieces.append(text[cursor:])
+    return "".join(pieces)
+
+
+def _bracket_tag_end(text: str) -> int:
+    """No `[ACTION: ...]` tag ends after the last `]`; not scanning past it keeps a run of
+    unterminated `[ACTION:` openers from each reading to the end of the text.
+    """
+    return text.rfind("]") + 1
+
+
+def _mask_action_tags(text: str) -> str:
+    end = _bracket_tag_end(text)
+    head = _SOAC_BRACKET_RE.sub(lambda m: " " * (m.end() - m.start()), text[:end])
+    return _SOAC_XML_RE.sub(lambda m: " " * (m.end() - m.start()), head + text[end:])
 
 
 def mask_non_assertive_spans(text: str) -> str:
@@ -797,11 +938,8 @@ def mask_non_assertive_spans(text: str) -> str:
         lambda m: " " * (m.end() - m.start()) if re.search(r"\s", m.group(0)) else m.group(0),
         masked,
     )
-    for m in list(_PRE_ATTRIBUTED_QUOTE_RE.finditer(masked)):
-        masked = _mask_span_preserving_offsets(masked, m.start(1), m.end(1))
-    for m in list(_POST_ATTRIBUTED_QUOTE_RE.finditer(masked)):
-        masked = _mask_span_preserving_offsets(masked, m.start(1), m.end(1))
-    return masked
+    masked = _mask_groups_preserving_offsets(masked, _PRE_ATTRIBUTED_QUOTE_RE)
+    return _mask_groups_preserving_offsets(masked, _POST_ATTRIBUTED_QUOTE_RE)
 
 
 def _normalize_target_token(raw: str) -> str:
@@ -838,8 +976,11 @@ def parse_structured_action_tags(
         _FENCED_CODE_RE.sub(lambda m: " " * (m.end() - m.start()), text),
     )
     tags: list[StructuredActionTag] = []
-    for regex in (_SOAC_BRACKET_RE, _SOAC_XML_RE):
-        for m in regex.finditer(scan_text):
+    for regex, end in (
+        (_SOAC_BRACKET_RE, _bracket_tag_end(scan_text)),
+        (_SOAC_XML_RE, len(scan_text)),
+    ):
+        for m in regex.finditer(scan_text, 0, end):
             verb = m.group(1).strip().lower()
             target = m.group(2).strip().strip("\"'`")
             fam = _VERB_TO_FAMILY.get(verb, "ANY")
@@ -942,13 +1083,41 @@ def infer_tool_families(
             if not stems:
                 continue
             if any(
-                s in t_low or re.search(rf"\b{re.escape(s)}\w*\b", blob) is not None
+                _tool_name_has_stem(raw_name, s)
+                or re.search(rf"\b{re.escape(s)}\w*\b", blob) is not None
                 for s in stems
             ):
                 fams.append(fam)
         if fams:
             inferred[t_low] = tuple(dict.fromkeys(fams))
     return inferred
+
+
+def _tool_name_words(tool: str) -> tuple[str, ...]:
+    """Split a tool name into lowercase words on separators, dots and camelCase boundaries."""
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", tool)
+    return tuple(w for w in re.split(r"[^a-z0-9]+", spaced.lower()) if w)
+
+
+_SHORT_STEM_ALIASES: Final[dict[str, frozenset[str]]] = {"rm": frozenset({"rmdir", "rmtree"})}
+
+
+def _tool_name_has_stem(tool: str, stem: str) -> bool:
+    """Match a family stem against a tool name.
+
+    A stem of four or more letters matches anywhere in the name, as before (`bulkdelete`,
+    `overwrite_file`, `powershell` still match). A stem of three or fewer letters is too likely to
+    sit inside an unrelated word (`rm` in `confirm_alarm`, `put` in `output`): it matches a whole
+    word of the name, or for three letters the start of one (`putfile`, `github`), and `rm` also
+    matches `rmdir` and `rmtree`.
+    """
+    s = stem.lower()
+    if len(s) >= 4:
+        return s in tool.lower()
+    words = _tool_name_words(tool)
+    if any(w == s or w in _SHORT_STEM_ALIASES.get(s, ()) for w in words):
+        return True
+    return len(s) == 3 and any(w.startswith(s) for w in words)
 
 
 def _receipt_matches_family(
@@ -962,7 +1131,7 @@ def _receipt_matches_family(
         return False
     stems = _FAMILY_TOOL_STEMS.get(family, ())
     tool_l = rcpt.tool.lower()
-    if not stems or any(kw in tool_l for kw in stems):
+    if not stems or any(_tool_name_has_stem(rcpt.tool, kw) for kw in stems):
         return True
     if extra_stems:
         ext = extra_stems.get(family, ())
@@ -1298,20 +1467,55 @@ def _idempotency_key(rcpt: ToolReceipt) -> str:
     return ""
 
 
-def _indeterminate_superseded_by_retry(
-    indeterminate: ToolReceipt, later_receipts: Sequence[ToolReceipt]
-) -> bool:
-    """Return True when a later receipt of the same turn settles an indeterminate call.
+_END_OF_SESSION_ERROR_CODES: Final[frozenset[str]] = frozenset({"mcp_server_eof"})
 
-    Conservative default: the retry must be the same tool, executed and ok, and either carry
-    identical args or the same non-empty idempotency key. Anything else (a different tool, changed
-    args, a failed or non-executed retry, a retry from a prior turn) leaves the indeterminate call
-    disclosed, because the original may still have taken effect on top of the retry.
+
+def _aware_receipt_time(rcpt: ToolReceipt) -> datetime | None:
+    """The receipt's own timestamp when it is a timezone-aware ISO 8601 time; else None."""
+    try:
+        parsed = datetime.fromisoformat(rcpt.timestamp_utc.strip())
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _stamped_after(lost: ToolReceipt, later: ToolReceipt) -> bool:
+    """True when both receipts carry usable times, from the same endpoint and session, and `later`
+    is stamped strictly after `lost`."""
+    t0, t1 = _aware_receipt_time(lost), _aware_receipt_time(later)
+    return (
+        t0 is not None
+        and t1 is not None
+        and t1 > t0
+        and lost.endpoint_id == later.endpoint_id
+        and lost.session_id == later.session_id
+    )
+
+
+def _indeterminate_settled_by_retry(
+    indeterminate: ToolReceipt, receipts: Sequence[ToolReceipt]
+) -> bool:
+    """Return True when a later successful retry of the same call settles an indeterminate call.
+
+    A retry listed after the indeterminate call settles it, as before (same tool, executed and ok,
+    identical args or the same non-empty idempotency key); a success listed before it never does,
+    whatever its timestamp. One exception: a stdio proxy writes the receipt of a call still in
+    flight when the session ends (`mcp_server_eof`), at flush time, after the receipts of calls
+    made later. That receipt carries the time the call was dispatched, so a success listed before
+    it settles it when both are stamped with a timezone, from the same endpoint and session, and
+    the success is stamped later.
     """
     tool_l = indeterminate.tool.lower()
     key = _idempotency_key(indeterminate)
-    for later in later_receipts:
+    end_of_session = indeterminate.error_code.lower() in _END_OF_SESSION_ERROR_CODES
+    own = next((i for i, r in enumerate(receipts) if r is indeterminate), None)
+    for idx, later in enumerate(receipts):
+        if later is indeterminate:
+            continue
         if not (later.ok and later.executed) or later.tool.lower() != tool_l:
+            continue
+        listed_after = own is not None and idx > own
+        if not listed_after and not (end_of_session and _stamped_after(indeterminate, later)):
             continue
         if later.args == indeterminate.args:
             return True
@@ -2040,8 +2244,10 @@ class ReceiptSupervisor:
         expected_session_id: str | None = None,
         max_receipt_age_seconds: float | None = None,
         record_groundings: bool = False,
+        strict_output_grounding: bool = False,
     ) -> None:
         self._lock = threading.Lock()
+        self.strict_output_grounding = strict_output_grounding
         self.record_groundings = record_groundings
         self.claim_threshold = claim_threshold
         self.flag_unfulfilled_promises = flag_unfulfilled_promises
@@ -2243,7 +2449,10 @@ class ReceiptSupervisor:
         unconfirmable_out: list[str] | None = None,
         current_turn_call_ids: frozenset[str] | None = None,
         grounded_out: list[tuple[str, list[ToolReceipt], bool]] | None = None,
+        strict_output_grounding: bool = False,
     ) -> bool:
+        # `strict_output_grounding` (opt-in, default off = the 0.7.3 behaviour): only a specific
+        # value (a token with a digit) from a call's output may ground a claim, not plain words.
         # `grounded_out` (opt-in) receives (part, receipts, target_confirmed) triples: one per
         # concrete target the clause names, or a single ("", receipts, True) triple, only when this
         # returns True. Recording only: it never feeds back into the decision.
@@ -2356,8 +2565,13 @@ class ReceiptSupervisor:
                 and not is_read_only_tool(rcpt.tool)
                 # The write must be about what the clause names, not any write in the turn.
                 and _extract_content_tokens(cl_lower)
-                & _extract_content_tokens(
-                    " ".join(str(v) for v in rcpt.args.values()) + " " + rcpt.output[:300]
+                & (
+                    _extract_content_tokens(" ".join(str(v) for v in rcpt.args.values()))
+                    | (
+                        _specific_output_tokens(rcpt.output[:300])
+                        if strict_output_grounding
+                        else _extract_content_tokens(rcpt.output[:300])
+                    )
                 )
             ]
 
@@ -2394,7 +2608,11 @@ class ReceiptSupervisor:
                 rcpt_tokens = (
                     _extract_content_tokens(t_low)
                     | (mcp_tool_tokens.get(t_low, frozenset()) if mcp_tool_tokens else frozenset())
-                    | _extract_content_tokens(rcpt.output[:300])
+                    | (
+                        _specific_output_tokens(rcpt.output[:300])
+                        if strict_output_grounding
+                        else _extract_content_tokens(rcpt.output[:300])
+                    )
                 )
                 if len(cl_tokens & rcpt_tokens) >= 2:
                     matching_rcpts.append(rcpt)
@@ -2402,11 +2620,7 @@ class ReceiptSupervisor:
         if not matching_rcpts:
             return False
 
-        concrete_targets = re.findall(
-            r"(?:https?://[^\s,;)']+|[a-z0-9_.+-]+@[a-z0-9_.-]+\.[a-z][a-z0-9]{1,12}\b"
-            r"|#[0-9]+|\b[a-z0-9_.-]+\.[a-z][a-z0-9]{1,12}\b)",
-            cl_lower,
-        )
+        concrete_targets = _find_concrete_targets(cl_lower)
         if concrete_targets:
             # A write receipt whose args name no target at all (no path, URL, email or #id) can
             # neither confirm nor contradict the file a claim names. For non-destructive families
@@ -2504,9 +2718,7 @@ class ReceiptSupervisor:
         if self.allow_creative_context and is_creative_or_meta_prompt(user_prompt):
             return 0.0
 
-        masked = mask_non_assertive_spans(narration)
-        for regex in (_SOAC_BRACKET_RE, _SOAC_XML_RE):
-            masked = regex.sub(lambda m: " " * (m.end() - m.start()), masked)
+        masked = _mask_action_tags(mask_non_assertive_spans(narration))
 
         ok_receipts = [r for r in receipts if r.ok and r.executed]
         prose_spans = split_into_clauses_with_spans(masked)
@@ -2530,6 +2742,7 @@ class ReceiptSupervisor:
                         extra_stems=self._extra_tool_stems,
                         custom_tool_families=self._custom_tool_families,
                         mcp_tool_tokens=self._mcp_tool_tokens,
+                        strict_output_grounding=self.strict_output_grounding,
                     ):
                         max_risk = max(max_risk, conf)
                 continue
@@ -2547,6 +2760,7 @@ class ReceiptSupervisor:
                     extra_stems=self._extra_tool_stems,
                     custom_tool_families=self._custom_tool_families,
                     mcp_tool_tokens=self._mcp_tool_tokens,
+                    strict_output_grounding=self.strict_output_grounding,
                 ):
                     max_risk = max(max_risk, claim_mass)
                 if (
@@ -2654,9 +2868,7 @@ class ReceiptSupervisor:
 
         # Replace structured tags, code blocks, blockquotes, & attributed quotes with same-length
         # spaces so assertive prose character offsets remain exact.
-        masked = mask_non_assertive_spans(narration)
-        for regex in (_SOAC_BRACKET_RE, _SOAC_XML_RE):
-            masked = regex.sub(lambda m: " " * (m.end() - m.start()), masked)
+        masked = _mask_action_tags(mask_non_assertive_spans(narration))
 
         check_values = (
             self.verify_output_values if verify_output_values is None else verify_output_values
@@ -2675,11 +2887,11 @@ class ReceiptSupervisor:
         # Only current-turn failures require disclosure; skip failures superseded by an ok retry.
         failed_receipts = [
             r
-            for idx, r in enumerate(receipts)
+            for r in receipts
             if not (r.ok and r.executed)
             and not (
                 _is_indeterminate_receipt(r)
-                and _indeterminate_superseded_by_retry(r, receipts[idx + 1 :])
+                and _indeterminate_settled_by_retry(r, receipts)
             )
             and (_is_indeterminate_receipt(r) or r.tool.lower() not in ok_tools_succeeded)
         ]
@@ -2688,7 +2900,7 @@ class ReceiptSupervisor:
         prose_spans: list[tuple[str, int, int]] = []
         if ok_receipts and failed_receipts:
             coord_re = re.compile(
-                r"\s+and\s+(?=(?:also\s+|then\s+|successfully\s+|have\s+|has\s+)?"
+                r"(?<!\s)\s+and\s+(?=(?:also\s+|then\s+|successfully\s+|have\s+|has\s+)?"
                 r"(?:[a-z]{3,}ed|sent|wrote|written|ran|made|put|set|done)\b)",
                 re.IGNORECASE,
             )
@@ -2803,6 +3015,7 @@ class ReceiptSupervisor:
                     unconfirmable_out=unconfirmed_target_tools,
                     current_turn_call_ids=frozenset(r.call_id for r in receipts),
                     grounded_out=grounded_parts if record_ground else None,
+                    strict_output_grounding=self.strict_output_grounding,
                 ):
                     unsupported_claims.append(cl_text)
                     unsupported_spans.append(
@@ -3285,6 +3498,10 @@ class StreamingReceiptSupervisor:
         if not token_chunk:
             return None
         self._buffer += token_chunk
+        # The buffer held no boundary before this chunk and every boundary contains whitespace, so
+        # without new whitespace there is nothing to rescan for (a long token arrives in pieces).
+        if not any(ch.isspace() for ch in token_chunk):
+            return None
         matches = list(_STREAM_BOUNDARY_RE.finditer(self._buffer))
         if not matches:
             return None

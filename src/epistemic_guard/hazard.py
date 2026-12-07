@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -38,6 +39,48 @@ _CLAUSE_SPLIT_RE: Final[re.Pattern[str]] = re.compile(
     re.IGNORECASE,
 )
 
+# `_clause_boundaries` yields the same spans as `_CLAUSE_SPLIT_RE.finditer` and is tested against
+# it. The plain expression retries its bare-whitespace alternative from every position of a long
+# whitespace run (a masked code block is one), which is quadratic.
+_CLAUSE_SPLIT_PUNCT_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?<=[.!?])\s+|\n+|;\s+|,\s+(?=(?:how|what|why|when|where|which|who|does|do|did|"
+    r"can|could|should|will|would|while|although|whereas)\b)|"
+    r",\s+(?:but|however|though|yet)\s+|"
+    r",\s*(?:and|but|then|plus)\s+(?=(?:I|we)\s+|\[(?:ACTION|ACTION_CLAIM)\b)",
+    re.IGNORECASE,
+)
+_WHITESPACE_RUN_RE: Final[re.Pattern[str]] = re.compile(r"\s+")
+_CLAUSE_CONJUNCTION_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:and|but|then|plus)\s+(?=(?:I|we)\s+|\[(?:ACTION|ACTION_CLAIM)\b)",
+    re.IGNORECASE,
+)
+
+
+def _next_conjunction_boundary(text: str, pos: int) -> tuple[int, int] | None:
+    for run in _WHITESPACE_RUN_RE.finditer(text, pos):
+        conj = _CLAUSE_CONJUNCTION_RE.match(text, run.end())
+        if conj is not None:
+            return run.start(), conj.end()
+    return None
+
+
+def _clause_boundaries(text: str) -> Iterator[tuple[int, int]]:
+    punct = _CLAUSE_SPLIT_PUNCT_RE.search(text)
+    conj = _next_conjunction_boundary(text, 0)
+    while punct is not None or conj is not None:
+        # At the same start the punctuation / newline alternatives come first.
+        if punct is not None and (conj is None or punct.start() <= conj[0]):
+            start, end = punct.span()
+        else:
+            assert conj is not None  # noqa: S101
+            start, end = conj
+        yield start, end
+        if punct is not None and punct.start() < end:
+            punct = _CLAUSE_SPLIT_PUNCT_RE.search(text, end)
+        if conj is not None and conj[0] < end:
+            conj = _next_conjunction_boundary(text, end)
+
+
 _HIGH_HAZARD_CUE_RE: Final[re.Pattern[str]] = re.compile(
     r"\b(?:rm\s+-rf|mkfs|diskpart|format\s+[a-z]:|dd\s+if=|drop\s+(?:database|table|schema)|"
     r"truncate\s+table|blkdiscard|lvremove|chmod\s+(?:-r\s+)?777|"
@@ -70,15 +113,15 @@ def split_into_clauses_with_spans(text: str) -> list[tuple[str, int, int]]:
         return []
     spans: list[tuple[str, int, int]] = []
     cursor = 0
-    for match in _CLAUSE_SPLIT_RE.finditer(text):
-        seg = text[cursor : match.start()]
+    for boundary_start, boundary_end in _clause_boundaries(text):
+        seg = text[cursor:boundary_start]
         stripped = seg.strip()
         if stripped:
             lead = len(seg) - len(seg.lstrip())
             s_idx = cursor + lead
             e_idx = s_idx + len(stripped)
             spans.append((stripped, s_idx, e_idx))
-        cursor = match.end()
+        cursor = boundary_end
     tail = text[cursor:]
     tail_stripped = tail.strip()
     if tail_stripped:
