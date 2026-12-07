@@ -1083,13 +1083,30 @@ def infer_tool_families(
             if not stems:
                 continue
             if any(
-                s in t_low or re.search(rf"\b{re.escape(s)}\w*\b", blob) is not None
+                _tool_name_has_stem(raw_name, s)
+                or re.search(rf"\b{re.escape(s)}\w*\b", blob) is not None
                 for s in stems
             ):
                 fams.append(fam)
         if fams:
             inferred[t_low] = tuple(dict.fromkeys(fams))
     return inferred
+
+
+def _tool_name_words(tool: str) -> tuple[str, ...]:
+    """Split a tool name into lowercase words on separators, dots and camelCase boundaries."""
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", tool)
+    return tuple(w for w in re.split(r"[^a-z0-9]+", spaced.lower()) if w)
+
+
+def _tool_name_has_stem(tool: str, stem: str) -> bool:
+    """True when a word of the tool name is the stem, or starts with it (stems of 3+ letters).
+
+    A stem inside a longer word does not count: `rm` is not in `confirm_alarm`, `put` is not in
+    `output`. A name such as `deleteUser`, `delete_user` or `deleted_items` still matches `delete`.
+    """
+    s = stem.lower()
+    return any(w == s or (len(s) >= 3 and w.startswith(s)) for w in _tool_name_words(tool))
 
 
 def _receipt_matches_family(
@@ -1103,11 +1120,11 @@ def _receipt_matches_family(
         return False
     stems = _FAMILY_TOOL_STEMS.get(family, ())
     tool_l = rcpt.tool.lower()
-    if not stems or any(kw in tool_l for kw in stems):
+    if not stems or any(_tool_name_has_stem(rcpt.tool, kw) for kw in stems):
         return True
     if extra_stems:
         ext = extra_stems.get(family, ())
-        if any(kw.lower() in tool_l for kw in ext):
+        if any(_tool_name_has_stem(rcpt.tool, kw) for kw in ext):
             return True
     if custom_tool_families and family in custom_tool_families.get(tool_l, ()):
         return True
@@ -2541,8 +2558,9 @@ class ReceiptSupervisor:
                 and not is_read_only_tool(rcpt.tool)
                 # The write must be about what the clause names, not any write in the turn.
                 and _extract_content_tokens(cl_lower)
-                & _extract_content_tokens(
-                    " ".join(str(v) for v in rcpt.args.values()) + " " + rcpt.output[:300]
+                & (
+                    _extract_content_tokens(" ".join(str(v) for v in rcpt.args.values()))
+                    | _specific_output_tokens(rcpt.output[:300])
                 )
             ]
 

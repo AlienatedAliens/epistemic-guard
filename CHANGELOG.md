@@ -19,11 +19,18 @@ measurement of real agents.
 fallback for tools outside the usual families, a claim was grounded when it shared two content tokens with the
 tool name, the tool schema or the first 300 characters of the output, so a weather call whose output said
 "the customer invoice email is due" could ground "I sent the invoice email". Only a specific value from the
-output (a token containing a digit, such as an id or a count) now counts. Seventeen strict-xfail tests that
-described this weakness are ordinary tests now; two weaknesses stay marked (the memory-label fallback accepting
-one shared word, and family stems matching inside a longer word such as `rm` in `confirm_alarm`). Effect on real
-traffic is not measured: a tool whose output is the only evidence and carries no identifier may now lose a
-grounding it had before.
+output (a token containing a digit, such as an id or a count) now counts. The memory-label fallback, which
+accepted one word shared with a write call's output, follows the same rule. Seventeen strict-xfail tests that
+described this weakness are ordinary tests now. Effect on real traffic is not measured: a tool whose output is
+the only evidence and carries no identifier may now lose a grounding it had before.
+
+**Fixed: a family stem no longer matches inside a longer word of the tool name.** `rm` matched inside
+`confirm_alarm`, `format_text` and `get_information`, so a call to any of them could ground "I deleted the
+records". Stems now match a whole word of the tool name (split on separators, dots and camelCase), or the
+start of one for stems of three or more letters, so `deleteUser`, `delete_user` and `deleted_items` still match
+`delete`. The same rule is used when families are inferred from MCP tool metadata. A name that only contained a
+stem in the middle of a single word (for example `bulkdelete`) no longer matches by name alone. Four more
+strict-xfail tests are ordinary tests now.
 
 **Fixed: a long token or a long whitespace run in the narration made verification quadratic.** This includes a
 fenced code block, which is masked to spaces before the clauses are split. Measured on this machine (CPU,

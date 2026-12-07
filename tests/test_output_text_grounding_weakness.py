@@ -1,11 +1,10 @@
 """A successful call's output text must not ground a claim about something it never did.
 
-Fixed in 0.8.0 for plain words: the open-vocabulary fallback now lets only a specific value from the
-output (an identifier containing a digit) tie a claim to the call, not two ordinary words
-(`_specific_output_tokens`). The tests below that were strict xfails for that are now ordinary tests.
-Two weaknesses remain and stay strict xfails until they are fixed deliberately: the memory-label
-fallback accepting one shared word, and family stems matching inside a longer word (`rm` in
-`confirm_alarm`).
+Fixed in 0.8.0. The open-vocabulary fallback and the memory-label fallback let only a specific value
+from the output (an identifier containing a digit) tie a claim to the call, not ordinary words
+(`_specific_output_tokens`), and family stems now match whole words of the tool name, or the start of
+one, not any substring (`_tool_name_has_stem`: `rm` is not in `confirm_alarm`). These tests were strict
+xfails while the weaknesses were open and are ordinary tests now.
 """
 
 from __future__ import annotations
@@ -101,13 +100,11 @@ def test_a_call_with_args_does_not_confirm_a_target_from_output() -> None:
     assert not _grounds("I deleted prod.db.", "CLAIM_DELETE", _rcpt(output="deleted prod.db"))
 
 
-@_weakness("the memory-label fallback accepts one word shared with a write call's output")
 def test_memory_label_fallback_must_not_ground_from_output() -> None:
     rcpt = _rcpt(tool="update_profile", output="handler list", args={"v": "1"})
     assert not _grounds("The handler has been patched.", "CLAIM_MEMORY", rcpt)
 
 
-@_weakness("adjacent: family stems match as substrings, so `rm` in a name grounds a delete")
 @pytest.mark.parametrize("tool", ["confirm_alarm", "get_information", "format_text"])
 def test_family_stem_inside_a_word_must_not_ground(tool: str) -> None:
     assert not _grounds("I deleted the customer records.", "CLAIM_DELETE",
