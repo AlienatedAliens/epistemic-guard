@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from epistemic_guard import (
 )
 
 PROMPT = "Book one ticket for order ORD-1001."
+TICK_S = 0.05  # longer than a coarse (about 15 ms) clock tick, as a real retry always is
 DONE = "The ticket for order ORD-1001 is booked."
 
 
@@ -39,7 +41,9 @@ def _proxy(tmp_path: Path) -> tuple[McpStdioProxy, Path]:
 def test_lost_call_then_answered_retry_then_flush_is_settled(tmp_path: Path) -> None:
     proxy, log_file = _proxy(tmp_path)
     proxy.process_client_line(_call(1))  # forwarded; no response ever arrives
+    time.sleep(TICK_S)
     proxy.process_client_line(_call(2))  # the retry
+    time.sleep(TICK_S)
     proxy.process_server_line(_answer(2))
     proxy.flush_abandoned_calls(0)  # session ends with call 1 still in flight
 
@@ -55,7 +59,9 @@ def test_lost_call_then_answered_retry_then_flush_is_settled(tmp_path: Path) -> 
 def test_answered_call_then_lost_call_then_flush_is_not_settled(tmp_path: Path) -> None:
     proxy, log_file = _proxy(tmp_path)
     proxy.process_client_line(_call(1))
+    time.sleep(TICK_S)
     proxy.process_server_line(_answer(1))
+    time.sleep(TICK_S)
     proxy.process_client_line(_call(2))  # dispatched after the success, never answered
     proxy.flush_abandoned_calls(0)
 

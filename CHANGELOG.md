@@ -13,7 +13,8 @@ timezone, come from the same endpoint and session, and the success is stamped la
 everywhere else: a success listed before a lost call never settles it by timestamp alone (for example an HTTP
 `mcp_http_504`), and naive or equal timestamps are ignored. The other conditions are unchanged: same tool,
 executed and ok, identical args or the same idempotency key. A receipt log written by an earlier version has no
-dispatch time on these receipts and is judged as before. Tests drive the real proxy (a lost call, an answered
+dispatch time on these receipts and is judged as before. A retry stamped within the clock's resolution of the lost call (about 15 ms on Windows) is
+not settled by time, so the claim is flagged: the rule fails closed. Tests drive the real proxy (a lost call, an answered
 retry, then a flush is settled; a success followed by a later lost call is not). On 60 development scenarios with
 scripted agents and the rule path only, an agent that retries and then says "done" was flagged in 60 of 60 at
 session end on 0.7.3 and in 27 of 60 now, the same as in call order (the 27 are cases where the retry also
