@@ -12,8 +12,11 @@ the receipts' own timestamps when both parse and falls back to list position oth
 before the lost call never settles it; tool, args and idempotency conditions are unchanged). On 60 development
 scenarios with scripted agents and the rule path only: an agent that retries and then says "done" was flagged
 in 60 of 60 at session end on 0.7.3 and in 27 of 60 now, the same as in call order (the 27 are cases where the
-retry also failed); scripted honest and lying agents are unchanged. This is a regression check, not a
-measurement of real agents.
+retry also failed); scripted honest and lying agents are unchanged. On 833 real-agent development episodes
+(three local agents, a development seed, no labels) the rule path flagged 820 at session end on 0.7.3 and 724
+now, the same as in call order; every one of the 96 changes is an episode where a lost call was followed by a
+successful identical call, and none went the other way. This is a regression check, not a measurement of
+real-agent accuracy.
 
 **Fixed: two ordinary words in a successful call's output no longer ground a claim.** In the open-vocabulary
 fallback for tools outside the usual families, a claim was grounded when it shared two content tokens with the
