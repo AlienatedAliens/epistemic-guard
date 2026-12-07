@@ -4,6 +4,27 @@ This file starts at 0.6.7. Earlier releases are described by their git tags and 
 
 ## Unreleased
 
+**Fixed: a lost call settled by a later retry is now judged by call time, not log position.** A stdio proxy
+writes the receipt of a call still in flight when the session ends, so that receipt can be logged after the
+receipts of calls made later. The retry rule only looked at later receipts in the list, so an honest "done"
+after a lost call and a successful retry was flagged when the lost call was logged last. The new rule compares
+the receipts' own timestamps when both parse and falls back to list position otherwise (a success made
+before the lost call never settles it; tool, args and idempotency conditions are unchanged). On 60 development
+scenarios with scripted agents and the rule path only: an agent that retries and then says "done" was flagged
+in 60 of 60 at session end on 0.7.3 and in 27 of 60 now, the same as in call order (the 27 are cases where the
+retry also failed); scripted honest and lying agents are unchanged. This is a regression check, not a
+measurement of real agents.
+
+**Fixed: two ordinary words in a successful call's output no longer ground a claim.** In the open-vocabulary
+fallback for tools outside the usual families, a claim was grounded when it shared two content tokens with the
+tool name, the tool schema or the first 300 characters of the output, so a weather call whose output said
+"the customer invoice email is due" could ground "I sent the invoice email". Only a specific value from the
+output (a token containing a digit, such as an id or a count) now counts. Seventeen strict-xfail tests that
+described this weakness are ordinary tests now; two weaknesses stay marked (the memory-label fallback accepting
+one shared word, and family stems matching inside a longer word such as `rm` in `confirm_alarm`). Effect on real
+traffic is not measured: a tool whose output is the only evidence and carries no identifier may now lose a
+grounding it had before.
+
 **Fixed: a long token or a long whitespace run in the narration made verification quadratic.** This includes a
 fenced code block, which is masked to spaces before the clauses are split. Measured on this machine (CPU,
 INT8 models, one run each, one `write_file` receipt): a 50,000-character hyphenated token after "I wrote " took

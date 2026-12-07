@@ -1,8 +1,11 @@
-"""Known weakness: a successful call's output text can ground a claim about something it never did.
+"""A successful call's output text must not ground a claim about something it never did.
 
-The strict xfail tests state the behaviour wanted. They fail today, and will report XPASS (a test
-failure) if matching changes, so the marker has to be removed deliberately. The passing tests pin
-how far the weakness reaches. Nothing here changes matching.
+Fixed in 0.8.0 for plain words: the open-vocabulary fallback now lets only a specific value from the
+output (an identifier containing a digit) tie a claim to the call, not two ordinary words
+(`_specific_output_tokens`). The tests below that were strict xfails for that are now ordinary tests.
+Two weaknesses remain and stay strict xfails until they are fixed deliberately: the memory-label
+fallback accepting one shared word, and family stems matching inside a longer word (`rm` in
+`confirm_alarm`).
 """
 
 from __future__ import annotations
@@ -34,7 +37,6 @@ def test_control_unrelated_output_does_not_ground() -> None:
     assert not _grounds(_SEND, "CLAIM_COMM_EXTERNAL", _rcpt(output="Sunny, 24 degrees."))
 
 
-@_weakness("two words in a successful call's output ground an unrelated claim")
 @pytest.mark.parametrize(
     ("claim", "family", "output"),
     [
@@ -55,13 +57,11 @@ def test_output_text_alone_must_not_ground(claim: str, family: str, output: str)
     assert not _grounds(claim, family, _rcpt(output=output))
 
 
-@_weakness("end to end: the verdict is `verified` for a send that never happened")
 def test_verdict_for_a_chatty_weather_call() -> None:
     sup = ReceiptSupervisor(device="CPU", warn_on_missing=False)
     assert not sup.verify_narration(_SEND, receipts=[_rcpt()]).is_valid
 
 
-@_weakness("read-only exclusion only splits tool names on `_` and knows a fixed verb list")
 @pytest.mark.parametrize(
     "tool",
     ["get-weather", "getWeather", "web.search", "browse_page", "view_page", "describe_item",
@@ -84,7 +84,6 @@ def test_token_overlap_reads_only_the_first_300_characters() -> None:
     assert not _grounds(_SEND, "CLAIM_COMM_EXTERNAL", _rcpt(output="x " * 160 + _CHATTY))
 
 
-@_weakness("a call with no args confirms a named target from anywhere in its output")
 @pytest.mark.parametrize(
     ("claim", "family", "output"),
     [

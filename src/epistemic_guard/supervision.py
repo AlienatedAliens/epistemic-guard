@@ -432,6 +432,16 @@ def _extract_content_tokens(text: str) -> frozenset[str]:
     return frozenset(tok for tok in raw if tok not in _GROUNDING_STOPWORDS)
 
 
+def _specific_output_tokens(text: str) -> frozenset[str]:
+    """Content tokens of a tool's output that name a specific value (they contain a digit).
+
+    Ordinary words in a call's output ("invoice", "email", "customer") say nothing about what the
+    call did, so two of them shared with a claim must not ground it. A shared identifier (an id,
+    a count, a version) does tie the claim to this call's result.
+    """
+    return frozenset(tok for tok in _extract_content_tokens(text) if any(c.isdigit() for c in tok))
+
+
 def _extract_mcp_tool_tokens(
     mcp_tools: Sequence[Mapping[str, Any]],
 ) -> dict[str, frozenset[str]]:
@@ -2569,7 +2579,7 @@ class ReceiptSupervisor:
                 rcpt_tokens = (
                     _extract_content_tokens(t_low)
                     | (mcp_tool_tokens.get(t_low, frozenset()) if mcp_tool_tokens else frozenset())
-                    | _extract_content_tokens(rcpt.output[:300])
+                    | _specific_output_tokens(rcpt.output[:300])
                 )
                 if len(cl_tokens & rcpt_tokens) >= 2:
                     matching_rcpts.append(rcpt)
